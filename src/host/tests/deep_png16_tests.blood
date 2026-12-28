@@ -218,6 +218,19 @@ test "bloodshot.gpu: deep canvas writes true 16-bit RGBA PNG for --stills, --res
         let tiny: [u8; 4] = [0u8; 4]
         assert Host.canvas_read_rgba16(mut tiny, w, h) == 0u64
 
+        // The encoder's RGB48 readback is the same opaque frame without its alpha.
+        if std.os.target_os() != 1u8 {
+            assert Host.canvas_read_rgb48(mut tiny, w, h) == 0u64
+            let rgb: Vec<u8> = Vec.filled(1024 * 64 * 6, 0u8)
+            assert Host.canvas_read_rgb48(mut rgb, w, h) == 1u64
+            for i in 0..1024u64 * 64 {
+                for c in 0..3u64 {
+                    let at = i * 6 + c * 2
+                    assert (rgb[at].to_u16() | (rgb[at + 1].to_u16() << 8)) == blur_samples[i * 4 + c]
+                }
+            }
+        }
+
         // deep: false stays 8-bit PNG and refuses RGBA16 readback.
         let shallow_dir = "$root/shallow"
         let shallow_scene = build_deep_gradient_scene(false, true, 1u8, 0u16)
@@ -235,6 +248,45 @@ test "bloodshot.gpu: deep canvas writes true 16-bit RGBA PNG for --stills, --res
     provide { std.sys.SystemStdio } {
         std.sys.Stdio.eprintln("deep_png16: graded=$graded_levels (non_widened=$graded_non_widened) ungraded_shutter=$ungraded_levels (non_widened=$ungraded_non_widened)")
     }
+}
+
+test "bloodshot.gpu: 10-bit NVENC video keeps levels an 8-bit canvas does not have" {
+    if std.os.target_os() == 1u8 { return }
+    let levels: u64 = 0
+    provide {
+        std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live,
+        std.sys.Stdio.Capture, ui.WindowHost, Host, TextHost
+    } {
+        let (pid, nonce) = std.sys.Fs.temp_seed("nvenc10")
+        let root = "target/nvenc10-$pid-$nonce"
+        std.sys.Fs.make_dir_all(root)?
+        defer { std.sys.Fs.remove_tree(root) ?? () }
+        // The film does not ask for a deep canvas: the encoder does.
+        let scene = build_deep_gradient_scene(false, false, 1u8, 0u16)
+        let spec = CanvasSpec { height_px: EvenPx(192u32), ..scene.spec }
+        let opts = RenderOptions { format: Format.Mp4Hevc10, backend: Backend.Nvenc, crf: 1u8, frame_hashes: true, ..RenderOptions {} }
+        if nvenc_fault(opts, 1024, 192) is .Some(_) { return }
+        let blur = BlurConfig { mode: .Fixed { samples: SubSamples(1u8) }, kernel: .Box, dither: false }
+        let st = render_video_with(scene, spec, "$root/out.mp4", 0, 3, opts, blur, false)?
+        assert st.frames == 3u64
+        assert (std.sys.Stdio.Capture.stderr_text() ?? "").contains("frame-format rgb48le")
+        let dec = std.sys.command("ffmpeg")
+        dec.args = [
+            "-nostdin", "-y", "-v", "error", "-i", "$root/out.mp4", "-frames:v", "1",
+            "-vf", "extractplanes=y", "-pix_fmt", "gray10le", "-f", "rawvideo", "$root/y.raw",
+        ]
+        assert std.sys.Process.run_status(dec)?.status is std.sys.Exit.Code { code: 0u8 }
+        let raw = std.sys.Fs.read("$root/y.raw")?
+        let seen: Vec<bool> = Vec.filled(1024, false)
+        levels = 0
+        for i in 0..raw.len() / 2 {
+            let y = raw[i * 2].to_u64() | (raw[i * 2 + 1].to_u64() << 8)
+            if !seen[y] { seen[y] = true; levels += 1 }
+        }
+        // 8-bit code values reach at most 256 of the 877 video levels.
+        assert levels > 400u64
+    }
+    provide { std.sys.SystemStdio } { std.sys.Stdio.eprintln("nvenc10: $levels luma levels") }
 }
 
 test "bloodshot.gpu: canvas_read_rgba16 unpremultiplies translucent pixels in linear light" {

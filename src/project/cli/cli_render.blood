@@ -144,7 +144,10 @@ priv fn proj_dispatch_render(args: [str]) -> str
         codec_default = if draft || delivery { "hevc_nvenc" } else { "h264" }
     }
     if linux && !(transparent || linear) {
-        codec_default = if draft || delivery { "hevc_vaapi" } else { "h264" }
+        let hevc = RenderOptions { format: Format.Mp4Hevc, draft }
+        codec_default = if !(draft || delivery) { "h264" }
+            else if a.codec is .None && nvenc_fault(hevc, val.size_w.to_u64(), val.size_h.to_u64()) is .None { "hevc_nvenc" }
+            else { "hevc_vaapi" }
     }
     let out = proj_output_path(a.out)
     let suffix = proj_ascii_lower(proj_sv_suffix(out))

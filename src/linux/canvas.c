@@ -525,15 +525,20 @@ uint64_t bloodshot_canvas_read_bgra(uint8_t *out, uint64_t n, uint32_t w,
                                                frame.params.seed));
 }
 
-uint64_t bloodshot_canvas_read_rgba16(uint8_t *out, uint64_t n, uint32_t w,
-                                      uint32_t h) {
+static uint64_t read_deep(uint8_t *out, uint64_t n, uint32_t w, uint32_t h, bool rgb48) {
   return bs_canvas_read_rgba16(&(BsCanvasReadRgba16Spec){
-      .ready = frame.finished, .deep = frame.deep, .film = frame.film.active,
+      .ready = frame.finished, .deep = frame.deep, .film = frame.film.active, .rgb48 = rgb48,
       .grade = bs_canvas_has_grade(frame.grade, frame.params.grade),
       .fw = frame.w, .fh = frame.h, .w = w, .h = h, .seed = frame.params.seed,
       .instance = NULL, .device = gpu.device, .sum = gpu.sum,
       .staging = &gpu.staging, .cinema = frame.cinema, .out = out, .n = n,
       .err = frame.error, .err_cap = sizeof frame.error});
+}
+uint64_t bloodshot_canvas_read_rgba16(uint8_t *out, uint64_t n, uint32_t w, uint32_t h) {
+  return read_deep(out, n, w, h, false);
+}
+uint64_t bloodshot_canvas_read_rgb48(uint8_t *out, uint64_t n, uint32_t w, uint32_t h) {
+  return read_deep(out, n, w, h, true);
 }
 
 uint64_t bloodshot_canvas_read_preview(uint8_t *out, uint64_t n, uint32_t w,

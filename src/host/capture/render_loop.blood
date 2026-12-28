@@ -346,11 +346,14 @@ pub linear struct RenderSession {
 /// Consume the returned session with `RenderSession.close` on success or
 /// `RenderSession.abort` if an error occurs before completion.
 pub fn RenderSession.open<Rig: Painter>(
-    scene: Scene<Rig>, spec: CanvasSpec, out_path: str,
-    start_frame: u64, end_frame: u64, options: RenderOptions, include_audio: bool,
+    scene: Scene<Rig>, output: CanvasSpec, out_path: str,
+    start_frame: u64, end_frame: u64, requested: RenderOptions, include_audio: bool,
 ) -> RenderSession needs {
     std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, ui.WindowHost, Host, TextHost
 } fails { Error } {
+    let options = resolve_backend(requested, output)
+    // Off macOS the 8-bit and float canvases composite alike. Only the float one keeps bits for 10-bit video.
+    let spec = CanvasSpec { deep: output.deep || nvenc_wide(options), ..output }
     let total_frames = total_frames_for(scene.duration_ns, spec.fps)
     let verify_ms: u64 = 0
     if options.verify_before_render {
@@ -376,7 +379,6 @@ pub fn RenderSession.open<Rig: Painter>(
         fail err(ErrorKind.Host, "failed to open headless GPU WindowShell (${vw.to_u64()}x${vh.to_u64()} pt)")
     }
 
-    let total_bytes = spec.frame_bytes()
     let empty_audio: Vec<AudioClip> = []
     let audio_sl = if include_audio { scene.audio.view_of() } else { empty_audio.view_of() }
     let count: u64 = if end_frame > start_frame { end_frame - start_frame } else { 0 }
@@ -393,11 +395,12 @@ pub fn RenderSession.open<Rig: Painter>(
     let av_h = enc.native_av_handle()
     if options.frame_hashes { std.sys.Stdio.eprintln("frame-format ${enc.pixels}") }
     if options.log_progress {
-        let sink_name = if encoder_is_ffmpeg(enc) { "ffmpeg" } else { "avfoundation" }
+        let sink_name = if encoder_is_ffmpeg(enc) { "ffmpeg, encoder=${enc.codec}" } else { "avfoundation" }
         std.sys.Stdio.eprintln("render: starting $out_path (${spec.width_px.to_u64()}x${spec.height_px.to_u64()} @ ${spec.fps.to_u64()}fps, $count frames [${start_frame}..${end_frame}), sink=$sink_name)")
     }
 
     // The ffmpeg pipe takes frames read back from the canvas; AVFoundation takes them zero-copy.
+    let total_bytes = enc.frame_bytes
     let bgra_len: u64 = if av_h != 0 { 1 } else { total_bytes }
     let log_stride = std.num.max<u64>(spec.fps.to_u64(), 30u64)
     RenderSession {
@@ -458,7 +461,7 @@ priv fn RenderSession.render_range_with_children<Rig: Painter>(
         // A dedup hit retains the previous buffer on both encoder paths.
         if av_h == 0 && !hit {
             let out_sl: [u8] = std.buf.slice_mut<u8>(mut sess.bgra_buf, 0, sess.total_bytes)
-            canvas_read_into(spec, mut out_sl)?
+            if nvenc_wide(sess.opts) { canvas_read_rgb48_into(spec, mut out_sl)? } else { canvas_read_into(spec, mut out_sl)? }
             if sess.straight { straight_bgra(spec.theme, mut sess.alpha_table, mut out_sl)? }
         }
         if sess.opts.frame_hashes {
@@ -555,7 +558,25 @@ pub fn render_video_with<Rig: Painter>(
     render_video_scheduled(scene, spec, out_path, start_frame, end_frame, options, blur, [], include_audio)?
 }
 
+/// Frames are pure in time, so when NVENC gives out under `Backend.Auto` the render starts over in software.
 priv fn render_video_scheduled<Rig: Painter>(
+    scene: Scene<Rig>, spec: CanvasSpec, out_path: str, start_frame: u64, end_frame: u64,
+    options: RenderOptions, blur: BlurConfig, shutter_ranges: [ShutterRange], include_audio: bool,
+) -> RenderStats needs {
+    std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, ui.WindowHost, Host, TextHost
+} fails { Error } {
+    try {
+        render_video_once(scene, spec, out_path, start_frame, end_frame, options, blur, shutter_ranges, include_audio)?
+    } catch {
+        e => {
+            if !nvenc_gave_out(options, spec, e) { fail e }
+            let again = RenderOptions { verify_before_render: false, ..options }
+            render_video_once(scene, spec, out_path, start_frame, end_frame, again, blur, shutter_ranges, include_audio)?
+        }
+    }
+}
+
+priv fn render_video_once<Rig: Painter>(
     scene: Scene<Rig>, spec: CanvasSpec, out_path: str, start_frame: u64, end_frame: u64,
     options: RenderOptions, blur: BlurConfig, shutter_ranges: [ShutterRange], include_audio: bool,
 ) -> RenderStats needs {

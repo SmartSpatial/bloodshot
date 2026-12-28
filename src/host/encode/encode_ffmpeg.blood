@@ -72,7 +72,7 @@ priv fn build_ffmpeg_cmd_for(
     yuv_input: bool,
 ) -> std.sys.Command {
     let cmd = std.sys.command("ffmpeg")
-    let pix_in = if yuv_input { "yuv420p" } else if wide_capture(opts.format) { "rgb48le" } else { "bgra" }
+    let pix_in = if yuv_input { "yuv420p" } else if wide_capture(opts.format) || nvenc_wide(opts) { "rgb48le" } else { "bgra" }
     let args: Vec<str> = [
         "-nostdin", "-y", "-loglevel", "error",
         "-f", "rawvideo",
@@ -163,16 +163,10 @@ priv fn build_ffmpeg_cmd_for(
             let hevc = opts.format is Format.Mp4Hevc
             if opts.backend is Backend.Nvenc | Backend.MediaFoundation {
                 args.push("-vf"); args.push("$bt709_scale,format=nv12,$bt709_tags")
-                args.push("-c:v")
                 if opts.backend is Backend.Nvenc {
-                    args.push(if hevc { "hevc_nvenc" } else { "h264_nvenc" })
-                    args.push("-preset"); args.push(if opts.draft { "p1" } else { "p5" })
-                    if opts.video_bitrate_kbps == 0u32 {
-                        args.push("-cq"); args.push("${opts.crf}")
-                        args.push("-b:v"); args.push("0")
-                    }
+                    push_nvenc_args(mut args, opts)
                 } else {
-                    args.push(if hevc { "hevc_mf" } else { "h264_mf" })
+                    args.push("-c:v"); args.push(if hevc { "hevc_mf" } else { "h264_mf" })
                     // Keep FFmpeg's default -hw_encoding 0: on dual-GPU Windows hosts an AMD
                     // hardware MFT can enumerate first and fail with MF_E_UNSUPPORTED_D3D_TYPE
                     // without a D3D11 device manager, while the default H.264 MFT succeeds.
@@ -182,10 +176,9 @@ priv fn build_ffmpeg_cmd_for(
                         args.push("quality")
                         args.push("-quality")
                         args.push("${media_foundation_quality(opts.crf)}")
+                    } else {
+                        args.push("-b:v"); args.push("${opts.video_bitrate_kbps}k")
                     }
-                }
-                if opts.video_bitrate_kbps > 0u32 {
-                    args.push("-b:v"); args.push("${opts.video_bitrate_kbps}k")
                 }
             } else if vaapi {
                 args.push("-vf"); args.push("$bt709_scale,format=nv12,hwupload")
@@ -232,8 +225,12 @@ priv fn build_ffmpeg_cmd_for(
             let matrix = if wide_capture(opts.format) {
                 "format=gbrp16le,zscale=matrixin=gbr:matrix=bt709:transferin=bt709:transfer=bt709:primariesin=bt709:primaries=bt709:rangein=full:range=limited"
             } else { bt709_scale }
-            args.push("-vf"); args.push("$matrix,format=yuv420p10le,$bt709_tags")
-            if av1 {
+            let nvenc = opts.backend is Backend.Nvenc
+            args.push("-vf"); args.push("$matrix,format=${if nvenc { "p010le" } else { "yuv420p10le" }},$bt709_tags")
+            if nvenc {
+                push_nvenc_args(mut args, opts)
+                if !av1 { args.push("-tag:v"); args.push("hvc1") }
+            } else if av1 {
                 let fg = std.num.min<u8>(opts.film_grain, 50u8)
                 let grain = if fg > 0u8 { "film-grain=${fg}:film-grain-denoise=0:enable-overlays=1:" } else { "" }
                 args.push("-c:v"); args.push("libsvtav1")
@@ -245,8 +242,10 @@ priv fn build_ffmpeg_cmd_for(
                 args.push("log-level=error:sao=0:strong-intra-smoothing=0:no-open-gop=1:aq-mode=3:cbqpoffs=-2:crqpoffs=-2:deblock=-1,-1:colorprim=bt709:transfer=bt709:colormatrix=bt709")
                 args.push("-tag:v"); args.push("hvc1")
             }
-            args.push("-crf"); args.push("${opts.crf}")
-            args.push("-pix_fmt"); args.push("yuv420p10le")
+            if !nvenc {
+                args.push("-crf"); args.push("${opts.crf}")
+                args.push("-pix_fmt"); args.push("yuv420p10le")
+            }
             args.push("-color_range"); args.push("tv")
             args.push("-color_primaries"); args.push("bt709")
             args.push("-color_trc"); args.push("bt709")

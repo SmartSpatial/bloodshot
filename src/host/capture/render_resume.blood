@@ -560,6 +560,7 @@ priv fn stage_missing_frames<Rig: Painter>(
     StageRenderCounts { dedup_frames, total_subsamples }
 }
 
+/// The frames are on disk, so a software retry after NVENC gives out costs only the encode.
 priv fn encode_staged_frames(
     out_path: str,
     stage_dir: str,
@@ -569,7 +570,25 @@ priv fn encode_staged_frames(
     start_frame: u64,
     end_frame: u64,
 ) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, Host } fails { Error } {
+    try { encode_staged_once(out_path, stage_dir, spec, audio_sl, open_opts, start_frame, end_frame)? } catch {
+        e => {
+            if !nvenc_gave_out(open_opts, spec, e) { fail e }
+            encode_staged_once(out_path, stage_dir, spec, audio_sl, open_opts, start_frame, end_frame)?
+        }
+    }
+}
+
+priv fn encode_staged_once(
+    out_path: str,
+    stage_dir: str,
+    spec: CanvasSpec,
+    audio_sl: [AudioClip],
+    open_opts: RenderOptions,
+    start_frame: u64,
+    end_frame: u64,
+) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, Host } fails { Error } {
     let enc = encoder_open_for(out_path, spec, audio_sl, open_opts, false)?
+    if open_opts.log_progress { std.sys.Stdio.eprintln("render: encoding staged frames, encoder=${enc.codec}") }
     if open_opts.frame_hashes { std.sys.Stdio.eprintln("frame-format ${enc.pixels}") }
     let w = spec.width_px.to_u64().to_u32()
     let h = spec.height_px.to_u64().to_u32()
@@ -632,7 +651,7 @@ priv fn render_video_resumable<Rig: Painter>(
     if start_frame > end_frame {
         fail err(ErrorKind.Cli, "render window start $start_frame exceeds end $end_frame")
     }
-    if spec.deep || wide_capture(options.format) {
+    if spec.deep || wide_capture(options.format) || nvenc_wide(resolve_backend(options, spec)) {
         fail err(ErrorKind.Cli, "--resume is not supported for deep (16-bit) or wide-capture (10-bit/RGB16) video outputs")
     }
     let straight = (std.os.target_os() == 0u8 || std.os.target_os() == 2u8) && options.transparent
