@@ -1,6 +1,6 @@
 ---
 name: bloodshot
-description: Direct, write, render and check Bloodshot films in Blood. Use for motion graphics, kinetic type, 3D modeling, materials, lights, simulation, cameras, acting, tracking, editing, sound, grading, slow renders, QA and engine tools.
+description: Install Bloodshot, and direct, write, render and check its films in Blood. Use for motion graphics, kinetic type, 3D modeling, materials, lights, simulation, cameras, acting, tracking, editing, sound, grading, slow renders, QA and engine tools.
 ---
 
 # Bloodshot
@@ -11,7 +11,7 @@ description: Direct, write, render and check Bloodshot films in Blood. Use for m
 
 ## From a question to a shot
 
-Run `./scripts/bloodshot setup` at the repository root after checking [platform requirements](../../docs/setup.md).
+**No Bloodshot on this computer yet?** [Install it](references/install.md): the SmartSpatial fork on Linux and Windows, upstream's signed build on a Mac. Every `./scripts/bloodshot` and `./target/<film>` command runs from the root of that checkout, and links that start with `../../` point into it.
 
 1. **Discover.** `./scripts/bloodshot catalog "Scene3D.diffuser" --limit 3 --json` finds the soft-edged light. Read `signature` and the `///` contract at `source`. Try a type name if the phrase misses. `./scripts/bloodshot list --names` lists runnable films; [`./scripts/bloodshot probe --json`](references/engine.md#find-the-owner) dumps live limits and env vars.
 2. **Write and verify.** Copy a [lesson](references/first-film.md#start-your-own-film) into `src/examples/flagship/`. Block approach, contact and result. `./scripts/bloodshot verify <film>` builds as needed, then checks the scene on the CPU; run `./target/<film> --lint --json` (with optional `--from`/`--to`, plus `--loop` for seamless loops) to collect up to 64 defects in one pass. Reach `CLEAN`.
