@@ -55,10 +55,12 @@ priv fn fallback_spawn(exe: str, role: str, mode: str) -> str
         "-u", "BLOODSHOT_AOV_DIR",
         "-u", "BLOODSHOT_AOV",
         "BLOODSHOT_GPU_INFO=1",
-        "VK_DRIVER_FILES=/nonexistent-bloodshot-icd.json",
-        "VK_ICD_FILENAMES=/nonexistent-bloodshot-icd.json",
         "BLOODSHOT_WGPU_FB_ROLE=${role}",
     ]
+    if role != "gpu" {
+        cmd.args.push("VK_DRIVER_FILES=/nonexistent-bloodshot-icd.json")
+        cmd.args.push("VK_ICD_FILENAMES=/nonexistent-bloodshot-icd.json")
+    }
     if role == "plain_matte" {
         cmd.args.push("BLOODSHOT_AOV_DIR=target/linux_wgpu_fb_matte")
         cmd.args.push("BLOODSHOT_AOV=matte")
@@ -148,6 +150,23 @@ test "bloodshot.gpu: BLOODSHOT_TRACE=auto skips wgpu for MatExt, SphereCloud3D, 
         assert sp_wgpu.contains("trace: failed (Scene3D SphereCloud3D is unsupported on wgpu)")
         let med_wgpu = fallback_spawn(exe, "err:medium", "wgpu")?
         assert med_wgpu.contains("trace: failed (Scene3D Medium3D is unsupported on wgpu)")
+    }
+}
+
+test "bloodshot.gpu: BLOODSHOT_TRACE=wgpu refuses the matte AOV instead of leaving it out" {
+    if std.os.target_os() != 0u8 { return }
+    provide { Host, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemStdio } {
+        if std.sys.Env.var("BLOODSHOT_WGPU_FB_ROLE").is_some() {
+            let refused = try {
+                fallback_trace_kind("plain_matte")?
+                false
+            } catch {
+                Error { detail, .. } => detail.contains("Scene3D matte AOV is unsupported on wgpu")
+            }
+            assert refused
+            return
+        }
+        let _ = fallback_spawn(std.sys.Process.self_path()?, "plain_matte", "wgpu")?
     }
 }
 

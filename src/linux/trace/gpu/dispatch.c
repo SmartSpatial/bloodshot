@@ -5,6 +5,7 @@
 #endif
 #include "packet.h"
 #include "tile_policy.h"
+#include "../../../mac/err_shared.h"
 #include <stdatomic.h>
 #include <stdio.h>
 #ifdef _WIN32
@@ -459,8 +460,18 @@ static const char *trace(Compute *g,TraceBuffers *b,unsigned key,Exposure *e,con
   free(out); free(batch);
   return err;
 }
+// Backend, adapter and fallback reason of the last exposure on this thread, one per line. The backend
+// is empty when nothing rendered; a reason then means that wgpu, asked for by name, refused the scene.
+static _Thread_local char last_backend[BS_ERROR_CAP];
+static void note_backend(const char *backend,const char *adapter,const char *reason,const char *detail) {
+  snprintf(last_backend,sizeof last_backend,"%s\n%s\n%s%s%s",backend,adapter,reason,detail[0] ? ": " : "",detail);
+}
+uint64_t bloodshot_pathtrace_backend(uint8_t *out,uint64_t cap) {
+  return bs_err_copy(last_backend,sizeof last_backend,out,cap);
+}
 static atomic_flag fallback_noted=ATOMIC_FLAG_INIT;
 static void note_cpu_fallback(const char *reason,const char *detail) {
+  note_backend("cpu","",reason,detail ? detail : "");
   if (getenv("BLOODSHOT_GPU_INFO")) {
     if (detail && detail[0]) fprintf(stderr,"trace: CPU (%s: %s)\n",reason,detail);
     else fprintf(stderr,"trace: CPU (%s)\n",reason);
@@ -477,13 +488,18 @@ static void note_cpu_fallback(const char *reason,const char *detail) {
 const char *pt_gpu(Scene *s,Exposure *e,bool *active) {
   const char *mode=getenv("BLOODSHOT_TRACE");
   *active=false;
-  if (mode && !strcmp(mode,"cpu")) return NULL;
+  note_backend("","","","");
+  if (mode && !strcmp(mode,"cpu")) {
+    note_backend("cpu","","","");
+    return NULL;
+  }
   bool force=mode && !strcmp(mode,"wgpu");
   if (mode && !force && strcmp(mode,"auto")) return "BLOODSHOT_TRACE must be auto, cpu or wgpu";
   Layout layout;
   const char *err=pt_layout(e,&layout);
   if (err) {
     if (force) {
+      note_backend("","",err,"");
       if (getenv("BLOODSHOT_GPU_INFO")) fprintf(stderr,"trace: failed (%s)\n",err);
       return err;
     }
@@ -505,6 +521,7 @@ const char *pt_gpu(Scene *s,Exposure *e,bool *active) {
   if (layout.paged) key|=Paged;
   err=trace(g,s->device,key,e,&layout);
   *active=!err;
+  if (!err) note_backend("wgpu",g->adapter,"","");
   if (err && g->error[0]) {
     fprintf(stderr,"%s: %s\n",err,g->error);
     return g->error;

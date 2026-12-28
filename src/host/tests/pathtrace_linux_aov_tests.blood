@@ -410,13 +410,12 @@ test "bloodshot.gpu: Linux BLOODSHOT_AOV_DIR exports guide EXRs and filters clea
         assert !linux_aov_exists("${dir_sub}/f7_id.exr")
 
         let dir_mix = "${base}/mix"
-        let mix_err = linux_aov_spawn(LinuxTraceChild {
+        let _ = linux_aov_spawn(LinuxTraceChild {
             role: "once2", trace_mode: "cpu", dir: dir_mix.clone(), filter: "albedo,diffuse,matte"
         })?
         assert linux_aov_probe_zip_half("${dir_mix}/f7_albedo.exr", LINUX_AOV_W, LINUX_AOV_H)
         assert linux_aov_probe_zip_half("${dir_mix}/f7_diffuse.exr", LINUX_AOV_W, LINUX_AOV_H)
         assert linux_aov_probe_zip_half("${dir_mix}/f7_matte.exr", LINUX_AOV_W, LINUX_AOV_H)
-        assert !mix_err.contains("aov: skipping matte")
 
         let dir_skip = "${base}/skip0"
         let skip_err = linux_aov_spawn(LinuxTraceChild {

@@ -330,11 +330,7 @@ const char *pt_aov_write(const PtAov *aov, unsigned subset, const Exposure *e, u
   if (!e || !aov->w || !aov->h) return "AOV exposure missing";
   if ((mask & PtAovGuides) && !e->guide) return "AOV guide buffer missing";
   if ((mask & PtAovMedia) && !e->media) return "AOV media buffer missing";
-  if ((mask & PtAovMatte) && (!e->has_matte || !e->matte)) {
-    fprintf(stderr, "aov: skipping matte (not yet tracked on this backend)\n");
-    mask &= ~PtAovMatte;
-    if (!mask) return NULL;
-  }
+  if ((mask & PtAovMatte) && !e->matte) return "AOV matte buffer missing";
   if ((mask & PtAovLightGroups) && (!e->has_groups || !e->groups)) {
     fprintf(stderr, "aov: skipping light_groups (not yet tracked on this backend)\n");
     mask &= ~PtAovLightGroups;

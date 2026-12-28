@@ -1,4 +1,4 @@
-/// Hermetic unit and CPU smoke tests for `trace_benchmark` and its 10 procedural stress scenes.
+/// Hermetic unit and CPU smoke tests for `trace_benchmark` and its procedural stress scenes.
 namespace bloodshot
 
 priv fn floats_all_finite(xs: [f32]) -> bool {
@@ -30,6 +30,8 @@ priv fn synthetic_scene_row(
     TraceBenchSceneReport {
         scene: name.clone(),
         backend: "cpu",
+        adapter: .None,
+        fallback: .None,
         spp: 8u32,
         frames: 4u32,
         ms_per_frame: ms,
@@ -43,14 +45,14 @@ priv fn synthetic_scene_row(
     }
 }
 
-test "trace_benchmark: all 10 scenes build finite geometry, non-empty draws, and repeat deterministically" {
+test "trace_benchmark: all 16 scenes build finite geometry, non-empty draws, and repeat deterministically" {
     let all = all_trace_bench_scenes()
-    assert all.len() == 10
+    assert all.len() == 16
     for i in 0..all.len() {
         let sc = all[i]
         assert parse_trace_bench_scene(trace_bench_scene_name(sc)) is .Some(parsed) && parsed == sc
-        let g0 = build_trace_bench_geometry(sc)
-        let g1 = build_trace_bench_geometry(sc)
+        let g0 = build_trace_bench_geometry(sc)?
+        let g1 = build_trace_bench_geometry(sc)?
         assert !g0.bank.vertices.is_empty()
         assert !g0.bank.indices.is_empty()
         assert !g0.bank.spans.is_empty()
@@ -69,6 +71,10 @@ test "trace_benchmark: all 10 scenes build finite geometry, non-empty draws, and
         assert (s0.params.len() - 80) % INST_WORDS == 0
         assert floats_all_finite(s0.params.view_of())
         assert floats_bits_equal(s0.params.view_of(), s1.params.view_of())
+        assert floats_all_finite(s0.spheres.data.view_of())
+        assert (s0.spheres.data.len() > 0) == (sc == .SphereCloud)
+        assert (s0.mat_exts.data.len() > 0) == (sc == .WovenCloth || sc == .MediumCloud)
+        assert (s0.mat_exts.mediums.len() > 0) == (sc == .MediumCloud)
 
         if sc == .MirrorMotion || sc == .FastMotion || sc == .FogMist {
             let spec_next = TraceBenchFrameSpec { frame: 2u32, total_frames: 4u32, spp: 2u32, sample_key: 42u64 }
@@ -101,10 +107,15 @@ test "trace_benchmark: smoke run, A/B EXR ref-dir cache reload, budget-ms, and c
         let rep1 = decode_trace_bench_report(out1, "before")?
         assert rep1.scenes.len() == 3
         assert rep1.width == 16u32 && rep1.height == 12u32 && rep1.frames == 3u32
-        assert !rep1.backend.is_empty()
+        let os = std.os.target_os()
+        let on_purpose = os == 1u8 || std.sys.Env.var("BLOODSHOT_TRACE") is .Some(mode) && mode == "cpu"
+        assert rep1.refused.is_none()
         for i in 0..rep1.scenes.len() {
             let r = rep1.scenes[i]
             assert r.spp == 2u32 && r.nonfinite_pixels == 0
+            // The renderer that ran, never the request: the CPU has no adapter and, unless asked for, a reason.
+            assert r.backend == (if os == 1u8 { "metalrt" } else if r.adapter.is_some() { "wgpu" } else { "cpu" })
+            assert r.fallback.is_some() == (r.backend == "cpu" && !on_purpose)
             assert r.ms_per_frame > 0.0 && std.f64.is_finite(r.ms_per_frame)
             assert r.rmse_raw is .Some(rr) && std.f64.is_finite(rr) && rr >= 0.0
             assert r.rmse_corrected is .Some(rc) && std.f64.is_finite(rc) && rc >= 0.0
@@ -175,6 +186,7 @@ test "trace_benchmark: compare covers all five Pareto verdicts, median pct, and 
             schema: TRACE_BENCH_SCHEMA, backend: "cpu",
             width: 16u32, height: 12u32, frames: 4u32, seed: 1,
             budget_ms: .None, ref_spp: .Some(16u32),
+            refused: .None,
             scenes: [
                 synthetic_scene_row("matte_room", 10.0, 0.20, 4.0, 1.0),
                 synthetic_scene_row("many_lights", 10.0, 0.20, 4.0, 1.0),
@@ -187,6 +199,7 @@ test "trace_benchmark: compare covers all five Pareto verdicts, median pct, and 
             schema: TRACE_BENCH_SCHEMA, backend: "cpu",
             width: 16u32, height: 12u32, frames: 4u32, seed: 1,
             budget_ms: .None, ref_spp: .Some(16u32),
+            refused: .None,
             scenes: [
                 synthetic_scene_row("matte_room", 8.0, 0.16, 3.0, 0.5),   // pareto_better (-20% ms, -20% rmse)
                 synthetic_scene_row("many_lights", 8.0, 0.24, 4.0, 1.0),  // faster_noisier (-20% ms, +20% rmse)
@@ -211,6 +224,7 @@ test "trace_benchmark: compare covers all five Pareto verdicts, median pct, and 
         assert out_j.contains("\"slower_cleaner\"")
         assert out_j.contains("\"pareto_worse\"")
         assert out_j.contains("\"unchanged\"")
+        assert out_j.contains("\"warnings\":[]")
 
         // CLI validation.
         let (rc_h, out_h, _) = capture_trace_bench(["--help"])
@@ -222,5 +236,117 @@ test "trace_benchmark: compare covers all five Pareto verdicts, median pct, and 
         assert capture_trace_bench(["--frames", "0"]).0 == 2u8
         assert capture_trace_bench(["--compare", bp, ap, "--spp", "2"]).0 == 2u8
         assert capture_trace_bench(["--unknown"]).0 == 2u8
+    }
+}
+
+test "trace_benchmark: compare loads older reports and warns about hidden or one-sided fallbacks" {
+    provide { std.sys.Stdio.Capture, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, Host } {
+        std.sys.Fs.make_dir_all("target")?
+        let (pid, nonce) = std.sys.Fs.temp_seed("trace-bench-backend")
+        let root = "target/trace_bench_backend_${pid}_${nonce}"
+        std.sys.Fs.make_dir_all(root)?
+        defer { std.sys.Fs.remove_tree(root) ?? () }
+
+        // Written before `adapter`, `fallback` and `refused` existed; `auto` only echoed BLOODSHOT_TRACE.
+        let old_json = "{\"schema\":1,\"backend\":\"auto\",\"width\":16,\"height\":12,\"frames\":4,\"seed\":1,\"budget_ms\":null,\"ref_spp\":null,\"scenes\":[{\"scene\":\"matte_room\",\"backend\":\"auto\",\"spp\":8,\"frames\":4,\"ms_per_frame\":10.0,\"rmse_raw\":null,\"rmse_corrected\":null,\"luma_rmse_corrected\":null,\"ref_noise_rmse\":null,\"bias_pct\":null,\"shimmer_mean\":null,\"nonfinite_pixels\":0}]}"
+        let old = decode_trace_bench_report(old_json, "old")?
+        assert old.scenes[0].adapter.is_none() && old.scenes[0].fallback.is_none() && old.refused.is_none()
+
+        let why = "Scene3D MatExt is unsupported on wgpu"
+        let row = synthetic_scene_row("matte_room", 10.0, 0.2, 4.0, 1.0)
+        let on_gpu = TraceBenchSceneReport { backend: "wgpu", adapter: .Some("GPU"), ..row.clone() }
+        let fell = TraceBenchSceneReport { fallback: .Some(why.clone()), ..row.clone() }
+        write_text_file("$root/old.json", old_json)?
+        write_text_file("$root/cpu.json", std.json.encode(TraceBenchReport { backend: "cpu", scenes: [row], ..old.clone() }))?
+        write_text_file("$root/gpu.json", std.json.encode(TraceBenchReport { backend: "wgpu", scenes: [on_gpu.clone()], ..old.clone() }))?
+        write_text_file("$root/fell.json", std.json.encode(TraceBenchReport { backend: "cpu", scenes: [fell.clone()], ..old.clone() }))?
+
+        let (rc_old, md_old, _) = capture_trace_bench(["--compare", "$root/old.json", "$root/gpu.json"])
+        assert rc_old == 0u8 && md_old.contains("| matte_room | auto->wgpu |")
+        assert md_old.contains("Warning: a report from an older version says backend=auto")
+        let (rc_fell, md_fell, _) = capture_trace_bench(["--compare", "$root/gpu.json", "$root/fell.json"])
+        assert rc_fell == 0u8
+        assert md_fell.contains("Warning: matte_room: wgpu against cpu (after fell back: $why)")
+        let (_, js_fell, _) = capture_trace_bench(["--compare", "$root/fell.json", "$root/gpu.json", "--json"])
+        assert js_fell.contains("\"warnings\":[\"matte_room: cpu against wgpu (before fell back: $why)\"]")
+        assert std.json.decode<std.json.Value>(js_fell)?.get("scenes")?.at(0)?.get("after_backend")? is .Str { .. }
+        // Backends chosen on purpose compare without a warning; a fallback beside a CPU baseline does not.
+        let (_, md_cpu, _) = capture_trace_bench(["--compare", "$root/cpu.json", "$root/gpu.json"])
+        assert md_cpu.contains("adapter: - -> GPU\n") && !md_cpu.contains("Warning")
+        let (_, md_both, _) = capture_trace_bench(["--compare", "$root/cpu.json", "$root/fell.json"])
+        assert md_both.contains("Warning: matte_room: cpu against cpu (after fell back: $why)")
+
+        // A second adapter under the same backend, and scenes that only one report has.
+        let refused: Vec<TraceBenchRefusal> = [TraceBenchRefusal { scene: "sphere_cloud", reason: "no" }]
+        let soft = TraceBenchSceneReport { adapter: .Some("llvmpipe"), ..on_gpu.clone() }
+        let extra = TraceBenchSceneReport { scene: "sky_sun", ..soft.clone() }
+        let partial = TraceBenchReport { backend: "wgpu", scenes: [soft, extra], refused: .Some(refused.clone()), ..old.clone() }
+        write_text_file("$root/partial.json", std.json.encode(partial))?
+        let (rc_part, js_part, _) = capture_trace_bench(["--compare", "$root/gpu.json", "$root/partial.json", "--json"])
+        assert rc_part == 0u8 && js_part.contains("\"before_adapter\":\"GPU\",\"after_adapter\":\"llvmpipe\"")
+        assert js_part.contains("\"warnings\":[\"the same backend ran on two adapters: GPU and llvmpipe\",\"not compared, missing from before: sky_sun\",\"sphere_cloud: not compared, after refused it (no)\"]")
+
+        assert trace_bench_backends([on_gpu.clone(), fell.clone(), on_gpu.clone()]) == "wgpu+cpu"
+        let notes = trace_bench_notes(TraceBenchReport { scenes: [on_gpu, fell], refused: .Some(move refused), ..old })
+        assert notes == "\nFallback: matte_room ran on cpu ($why)\nRefused: sphere_cloud (no)\n"
+
+        // A driver error spans lines; its cause comes last.
+        let ran = parse_trace_bench_backend("cpu\n\nno hardware GPU adapter: Validation Error\n\nCaused by:\n  no driver")
+        assert ran.name is .Some(name) && name == "cpu" && ran.adapter.is_none()
+        assert ran.reason is .Some(cause) && cause == "no hardware GPU adapter: Validation Error Caused by: no driver"
+        let none = parse_trace_bench_backend("")
+        assert none.name.is_none() && none.adapter.is_none() && none.reason.is_none()
+    }
+}
+
+// Children run without any Vulkan driver, so `auto` always ends on the CPU here.
+test "trace_benchmark: a scene that falls back is reported as cpu with its reason, and a refusal is not" {
+    if std.os.target_os() != 0u8 { return }
+    provide { std.sys.Stdio.Capture, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, Host } {
+        if std.sys.Env.var("BLOODSHOT_WGPU_FB_ROLE").is_none() {
+            let exe = std.sys.Process.self_path()?
+            for mode in ["auto", "cpu", "wgpu"] { let _ = fallback_spawn(exe, "bench", mode)? }
+            return
+        }
+        let mode = std.sys.Env.var("BLOODSHOT_TRACE") ?? ""
+        let (rc, out, err) = capture_trace_bench([
+            "--scenes", if mode == "wgpu" { "sphere_cloud" } else { "matte_room,sphere_cloud" },
+            "--width", "16", "--height", "12", "--spp", "1", "--frames", "1", "--json",
+        ])
+        let refused = "Scene3D SphereCloud3D is unsupported on wgpu"
+        if mode == "wgpu" {
+            assert rc == 1u8 && err.contains(refused)
+            return
+        }
+        assert rc == 0u8
+        let rep = decode_trace_bench_report(out, mode)?
+        assert rep.backend == "cpu" && rep.scenes[0].backend == "cpu" && rep.scenes[1].backend == "cpu"
+        if mode == "auto" {
+            assert rep.scenes[0].fallback is .Some(a) && a.contains("no hardware GPU adapter")
+            assert rep.scenes[1].fallback is .Some(b) && b == refused
+        } else {
+            assert rep.scenes[0].fallback.is_none() && rep.scenes[1].fallback.is_none()
+        }
+    }
+}
+
+// Needs a GPU: without one, matte_room has no renderer either.
+test "trace_benchmark: BLOODSHOT_TRACE=wgpu skips a refused scene and renders the others" {
+    if std.os.target_os() != 0u8 { return }
+    provide { std.sys.Stdio.Capture, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, Host } {
+        let (rc, out, err) = capture_trace_bench([
+            "--scenes", "sphere_cloud,matte_room", "--width", "16", "--height", "12", "--spp", "1", "--frames", "1", "--json",
+        ])
+        if std.sys.Env.var("BLOODSHOT_WGPU_FB_ROLE").is_none() {
+            if read_trace_bench_backend().name is .Some(name) && name == "wgpu" {
+                let _ = fallback_spawn(std.sys.Process.self_path()?, "gpu", "wgpu")?
+            }
+            return
+        }
+        assert rc == 0u8 && err.contains("trace_benchmark: skipped sphere_cloud (Scene3D SphereCloud3D is unsupported on wgpu)")
+        let rep = decode_trace_bench_report(out, "wgpu")?
+        assert rep.backend == "wgpu" && rep.scenes.len() == 1 && rep.scenes[0].scene == "matte_room"
+        assert rep.scenes[0].adapter.is_some() && rep.scenes[0].fallback.is_none()
+        assert rep.refused is .Some(refused) && refused.len() == 1 && refused[0].scene == "sphere_cloud"
     }
 }
