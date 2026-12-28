@@ -245,9 +245,6 @@ test "bloodshot.gpu: MatExt clearcoat, invert+replace, packed G specular_weight,
         assert me_pick_coat(g, s_muv, 36u32, 16u32)? < 0.05
 
         // 6. wetness_mesh_uv keeps a clamped [0, 1] wetness_map in mesh UVs under triplanar_scale > 0.
-        // MetalRT darkens wet = 1 by 0.60; Linux/Windows CPU and wgpu currently darken by 0.35
-        // (surface.c:437, texture.wgsl.inc:368), tested in pathtrace_linux_mat_ext_tests.blood.
-        if std.os.target_os() != 1u8 { return }
         let s_wet = Scene3D {}
         let cam_w = Camera3D { eye: v3(0.0, 0.0, 4.0), target: v3(0.0, 0.0, 0.0), focus_distance: 4.0, fov_y_deg: 45.0 }
         s_wet.begin(cam_w, Trace3D { sample_key: .Some(51u64), spp: 8u32, bounces: 1u32, denoise_passes: 0u32, firefly_limit: 0.0 })
