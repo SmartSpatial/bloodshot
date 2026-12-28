@@ -54,7 +54,7 @@ linux() {
 }
 
 windows() {
-  local tar=$SYSTEMROOT/System32/tar.exe
+  tar=$SYSTEMROOT/System32/tar.exe
   bash scripts/package-cli.sh --target windows-x64 --version "$version" --out "$tmp/cli.zip"
   "$tar" -xf "$(cygpath -w "$tmp/cli.zip")" -C "$(cygpath -w "$dir")"
   cp target/win/bin/{ffmpeg,ffprobe}.exe target/win/bin/{avfilter,avdevice}-*.dll "$dir/"
