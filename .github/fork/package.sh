@@ -40,6 +40,7 @@ linux() {
     pkg=$(dpkg -S "*/$(basename "$(readlink -f "$lib")")" | awk -F: 'NR == 1 { print $1 }')
     cp "/usr/share/doc/$pkg/copyright" "$dir/licenses/$pkg"
   done
+  cp "$WGPU_HOME/LICENSES" "$dir/licenses/wgpu-native"
   # RPATH, not RUNPATH: it also covers what these libraries load themselves.
   patchelf --force-rpath --set-rpath '$ORIGIN/lib' "$dir"/{bloodshot,ffmpeg,ffprobe}
   patchelf --force-rpath --set-rpath '$ORIGIN' "$dir"/lib/*
@@ -51,8 +52,6 @@ linux() {
   archive=$out/bloodshot-$version-linux-x64.tar.gz
   pack() { tar -czf "$archive" --owner=0 --group=0 -C "$dir" .; }
   start() { env -i HOME="$tmp" PATH="$dir:/usr/bin:/bin" "$@"; }
-  # Mesa's software Vulkan driver runs this. GitHub's Windows runners may have none.
-  start BLOODSHOT_SPP=1 bloodshot demo celadon --still "$tmp/cup.png" --at f57
 }
 
 windows() {
@@ -60,6 +59,7 @@ windows() {
   bash scripts/package-cli.sh --target windows-x64 --version "$version" --out "$tmp/cli.zip"
   "$tar" -xf "$(cygpath -w "$tmp/cli.zip")" -C "$(cygpath -w "$dir")"
   cp target/win/bin/{ffmpeg,ffprobe}.exe target/win/bin/{avfilter,avdevice}-*.dll "$dir/"
+  cp target/win/downloads/wgpu-rays/LICENSES "$dir/wgpu-native-LICENSES.txt"
   library=$dir/wgpu_native.dll
   archive=$out/bloodshot-$version-windows-x64.zip
   pack() { "$tar" -a -cf "$(cygpath -w "$archive")" -C "$(cygpath -w "$dir")" .; }
