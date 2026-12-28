@@ -76,7 +76,7 @@ priv fn vulkan_refusal(kind: str) -> str needs { Host } {
 }
 
 test "bloodshot: forced Vulkan rejects unported features before discovery and fails closed without an ICD" {
-    if std.os.target_os() != 0u8 { return }
+    if std.os.target_os() == 1u8 { return }
     provide { Host, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemStdio } {
         if std.sys.Env.var("BLOODSHOT_VULKAN_ERROR_CHILD") is .Some(_) {
             let rejected = true
@@ -88,23 +88,17 @@ test "bloodshot: forced Vulkan rejects unported features before discovery and fa
                 }
             }
             assert rejected
+            // The Windows loader ignores VK_DRIVER_FILES in an elevated process.
+            if std.os.target_os() != 0u8 { return }
             let plain = vulkan_refusal("plain")
             assert plain.contains("Vulkan") && !plain.contains("does not support")
             return
         }
-        let cmd = std.sys.command("/usr/bin/env")
-        cmd.args = [
-            "BLOODSHOT_TRACE=vulkan", "BLOODSHOT_VULKAN_ERROR_CHILD=1",
-            "VK_DRIVER_FILES=/nonexistent-bloodshot-icd.json",
-            "VK_ICD_FILENAMES=/nonexistent-bloodshot-icd.json",
-            std.sys.Process.self_path()?,
-        ]
-        let i = 0u64
-        while std.sys.Env.arg(i) is .Some(a) {
-            cmd.args.push(a)
-            i += 1
-        }
-        let out = std.sys.Process.run_status(cmd)?
+        let icd = "/nonexistent-bloodshot-icd.json"
+        let out = reexec_self_with_env([], [
+            ("BLOODSHOT_TRACE", "vulkan"), ("BLOODSHOT_VULKAN_ERROR_CHILD", "1"),
+            ("VK_DRIVER_FILES", icd.clone()), ("VK_ICD_FILENAMES", icd),
+        ])?
         if !(out.status is std.sys.Exit.Code { code: 0u8 }) {
             std.sys.Stdio.eprintln("Vulkan error probe: ${out.stderr} ${out.stdout}")
             assert false
