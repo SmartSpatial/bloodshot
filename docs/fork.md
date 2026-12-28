@@ -4,14 +4,20 @@ Each push to `dev` of [SmartSpatial/bloodshot](https://github.com/SmartSpatial/b
 changes more than docs becomes one [GitHub release](https://github.com/SmartSpatial/bloodshot/releases)
 with a Linux x86-64 and a Windows x64 build ([fork-builds.yml](../.github/workflows/fork-builds.yml)).
 Both use the [patched wgpu-native](setup.md#linux-headless). A release appears only when both
-builds package and start, and the newest 10 stay.
+builds path trace a frame through it, and the newest 10 stay. GitHub's runners have no GPU, so
+software drivers do that: hardware ray tracing and NVENC stay untested until a build runs on an
+NVIDIA card.
+
+A run that fails can run again from the Actions page. If a newer build is out by then, it publishes
+nothing. If GitHub refuses the release ("Resource not accessible by integration"), a later push
+changed a workflow file, and that push's run publishes instead.
 
 ## Get the newest build
 
 Install the fetch script once, then run it at the start of every job. It prints the folder of the
 newest build. It downloads only when there is a new one, checks its SHA-256, and prints the last
-build used if anything fails. Use the printed folder for the whole job: a later fetch never
-changes it.
+build used if anything fails. Use the printed folder for the whole job: later fetches leave it
+alone for at least a week, and for as long as a program in it runs.
 
 ```sh
 # Linux, once
@@ -30,8 +36,7 @@ if ($LASTEXITCODE -eq 0) { $env:PATH = "$build;$env:PATH" }
 ```
 
 Builds go into `~/.local/opt/bloodshot-rtx` or `%LOCALAPPDATA%\bloodshot-rtx`. Set
-`BLOODSHOT_FORK_DIR` to change that. A build that no job fetched for two days is removed unless it
-is running. The SHA-256 catches damaged downloads. It is not a signature.
+`BLOODSHOT_FORK_DIR` to change that. The SHA-256 catches damaged downloads. It is not a signature.
 
 ## What a build can do
 
