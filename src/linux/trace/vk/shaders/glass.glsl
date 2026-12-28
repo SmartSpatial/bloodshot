@@ -60,7 +60,7 @@ void freeCrossing(inout Path p) {
     if (p.thin<16u) { p.thin++; p.limit++; }
 }
 
-bool glint(Ray ray,uint mask,out vec3 color) {
+bool glint(Ray ray,uint mask,float width,float pitch,out vec3 color) {
     Hit h=traceRay(ray,mask,0.,far,0u,false);
     if (h.id==none) {
         if (cam.shutter.z==0.) return false;
@@ -69,6 +69,11 @@ bool glint(Ray ray,uint mask,out vec3 color) {
     }
     if (hasFog) return false;
     Object m=objects[h.id];
+    if (hasMaps && m.finish.w==-3. && m.pbr.y!=0.) {
+        color=studioBackface(m,-ray.d) ? vec3(0) :
+            surfaceAt(h,ray,width+pitch*h.t,basis(ray.d),false).emission*lampSpecScale(m);
+        return true;
+    }
     if (m.finish.w<=0. && (m.medium.w>1. || m.pbr.y!=0. || peak(m.emit.xyz)<=0.)) return false;
     color=emitted(h.id,ray.o+h.t*ray.d,-ray.d)*lampSpecScale(m);
     return true;
@@ -88,7 +93,7 @@ bool slab(inout Path p,inout Path fork,inout vec3 light,Hit h,Surface s,uint bou
     vec3 reflected=R+q*q*R*(T*T)/den,passed=q*q*T/den,radiance;
     Ray mirror=Ray(offset(s.point,s.geometric),reflect(incoming,n));
     bool more=depth+1u<p.limit;
-    if (p.inside==none && more && depth<4u && peak(reflected)>1.e-7 && glint(mirror,bounce,radiance)) {
+    if (p.inside==none && more && depth<4u && peak(reflected)>1.e-7 && glint(mirror,bounce,p.width,p.spread,radiance)) {
         light+=p.weight*reflected*radiance;
         reflected=vec3(0);
     }
@@ -176,7 +181,7 @@ bool boundary(inout Path p,inout MediumStack stack,inout vec3 light,Hit h,Surfac
             float prob=(rho.x+rho.y+rho.z)/3.;
             vec3 radiance;
             if (p.inside==none && depth+1u<p.limit && depth<4u &&
-                glint(Ray(offset(s.point,s.geometric),d),bounce,radiance)) {
+                glint(Ray(offset(s.point,s.geometric),d),bounce,p.width,p.spread,radiance)) {
                 light+=p.weight*rho*radiance;
                 prob=0.;
             }
