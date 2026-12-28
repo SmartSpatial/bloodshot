@@ -8,15 +8,17 @@ releases=${BLOODSHOT_FORK_RELEASES:-https://github.com/SmartSpatial/bloodshot/re
 root=${BLOODSHOT_FORK_DIR:-$HOME/.local/opt/bloodshot-rtx}
 
 mkdir -p "$root"
+root=$(cd "$root" && pwd -P) # as /proc shows it
 tmp=$(mktemp -d "$root/.new.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 trap 'exit 1' HUP INT TERM
 
 keep() {
-  # Each run touches the build it prints, so the last one used is the newest folder.
+  # Each run touches the build it prints, so the last one used is the newest folder and is not removed.
   old=$(ls -td "$root"/[0-9]*/ 2> /dev/null | head -n 1)
   [ -n "$old" ] || { echo "fetch.sh: $1, and no build is installed" >&2; exit 1; }
   echo "fetch.sh: $1, so this is the last build used" >&2
+  touch "$old"
   echo "${old%/}"
   exit 0
 }
@@ -39,7 +41,8 @@ fi
 touch "$root/$version"
 echo "$root/$version"
 
-# Remove builds that no job asked for in two days and that nothing runs from.
-find "$root" -mindepth 1 -maxdepth 1 -type d -mtime +1 ! -name "$version" | while read -r dir; do
-  find /proc/[0-9]*/exe -maxdepth 0 -lname "$dir/*" 2> /dev/null | grep -q . || rm -rf "$dir" || :
+# Remove builds that no job asked for in a week and that nothing runs from. They go with $tmp, so
+# that an interrupted removal never leaves half a build under its name.
+find "$root" -mindepth 1 -maxdepth 1 -type d -mtime +6 2> /dev/null | while read -r dir; do
+  find /proc/[0-9]*/exe -maxdepth 0 -lname "$dir/*" 2> /dev/null | grep -q . || mv "$dir" "$tmp/" || :
 done
