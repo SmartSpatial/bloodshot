@@ -33,63 +33,36 @@ static void clear(Bank *b) {
   free(b->indices);
   free(b->meshes);
 }
-static const char *geometry(Bank *b,Input in,const Patch *pose) {
-  if (!in.v || !in.i || !in.s || !in.nv || !in.ni || !in.ns || in.nv%8 || in.ns%4 ||
-      in.nv>UINT32_MAX || in.ni>UINT32_MAX || in.ns>UINT32_MAX)
-    return "Scene3D needs interleaved vertices, local indices and mesh ranges";
-  uint32_t nv=in.nv, ni=in.ni, ns=in.ns, last=ns/4-1;
+static const char *stage_bank(Bank *b,Input in,const float **from) {
+  uint32_t nv=in.nv,ni=in.ni,ns=in.ns;
   const uint32_t *s=in.s;
-  uint64_t cut=8ull*s[ns-4];
-  if (cut>=nv) return "invalid Scene3D final mesh";
-  const float *tail=pose ? pose->data : in.v+cut;
-  bool disjoint=8ull*bank_vertices(s[ns-3])==nv-cut;
-  if (pose && ((s[ns-3]&(MotionBit|PaintBit|GroomBit)) || !tail || last!=pose->mesh ||
-               pose->n!=nv-cut || pose->n>256*8 || s[ns-1]>512*3))
-    return "sampled pose must replace the entire final mesh";
-  bool same=b->nv==nv && b->ni==ni && b->ns==ns && !memcmp(b->spans,s,4ull*ns) &&
-            !memcmp(b->indices,in.i,4ull*ni) && !memcmp(b->vertices,in.v,4*cut);
-  if (disjoint) for (size_t k=0;k<ns-4;k+=4) {
-    uint64_t count=bank_vertices(s[k+1]);
-    if (s[k]+count>cut/8) disjoint=false;
-  }
-  if (pose && !disjoint) return "overlapping Scene3D sampled mesh";
-  if (same && !memcmp(b->vertices+cut,tail,4*(nv-cut))) return NULL;
-  if ((!same && !all_finite(in.v,cut)) || !all_finite(tail,nv-cut)) return "non-finite Scene3D vertex";
-  if (same && disjoint && !(s[ns-3]&GroomBit)) {
-    if ((s[ns-3]&PaintBit) && !paint_valid(tail+8*pose_vertices(s[ns-3]),s[ns-3]&CountMask))
-      return "Scene3D paint outside [0,1]";
-    Mesh m={.span=b->meshes[last].span};
-    if (!pt_mesh(&m,tail,in.i)) return "cannot rebuild Scene3D pose";
-    pt_free_tree(&b->meshes[last].tree);
-    b->meshes[last]=m;
-    memcpy(b->vertices+cut,tail,4*(nv-cut));
-    b->version++;
-    return NULL;
-  }
-  Bank next={.nv=nv,.packed_nv=nv,.ni=ni,.ns=ns,.version=b->version+1,.prefix=b->version+1};
+  Bank next={.nv=nv,.packed_nv=nv,.ni=ni,.ns=ns,.version=b->version+1,.layout=b->version+1};
   next.vertices=malloc(nv*4ull);
   next.indices=malloc(ni*4ull);
   next.spans=malloc(ns*4ull);
   next.meshes=calloc(ns/4,sizeof(Mesh));
   if (!next.vertices || !next.indices || !next.spans || !next.meshes) goto oom;
-  memcpy(next.vertices,in.v,4*cut);
-  memcpy(next.vertices+cut,tail,4*(nv-cut));
+  memcpy(next.vertices,in.v,nv*4ull);
   memcpy(next.indices,in.i,ni*4ull);
   memcpy(next.spans,in.s,ns*4ull);
+  for (size_t k=0;k<ns;k+=4) {
+    next.meshes[k/4].live=from[k/4]!=in.v+8ull*s[k];
+    if (next.meshes[k/4].live) memcpy(next.vertices+8ull*s[k],from[k/4],32*bank_vertices(s[k+1]));
+  }
+  if (!all_finite(next.vertices,nv)) { clear(&next); return "non-finite Scene3D vertex"; }
   for (size_t k=0;k<ns;k+=4) {
     uint32_t n=s[k+1]&CountMask;
     bool pair=(s[k+1]&MotionBit)!=0;
     next.deform|=pair;
     if (s[k+1]&GroomBit) {
-      if (pair || (s[k+1]&PaintBit) || s[k]+(uint64_t)n>nv/8 || s[k+2]+(uint64_t)s[k+3]>ni ||
+      if (pair || (s[k+1]&PaintBit) || s[k+2]+(uint64_t)s[k+3]>ni ||
           !pt_groom_valid(next.vertices+8*s[k],n,s[k+3])) {
         clear(&next); return "invalid Scene3D hair guide tape";
       }
       next.grooms=true;
       continue;
     }
-    if (!n || s[k]+bank_vertices(s[k+1])>nv/8 || !s[k+3] || s[k+3]%3 ||
-        s[k+2]+(uint64_t)s[k+3]>ni) {
+    if (!n || !s[k+3] || s[k+3]%3 || s[k+2]+(uint64_t)s[k+3]>ni) {
       clear(&next); return "invalid Scene3D triangle range";
     }
     for (size_t j=s[k+2];j<s[k+2]+(size_t)s[k+3];j++) if (in.i[j]>=n) {
@@ -102,7 +75,6 @@ static const char *geometry(Bank *b,Input in,const Patch *pose) {
     m->span=(Span){s[k],s[k+1],s[k+2],s[k+3]};
     if (!pt_mesh(m,next.vertices+8*s[k],in.i)) goto oom;
   }
-  next.stream=b->stream; next.stream_cap=b->stream_cap;
   clear(b);
   *b=next;
   return NULL;
@@ -110,6 +82,45 @@ oom:
   clear(&next); return "Scene3D mesh allocation failed";
 }
 #include "dynmesh.h"
+// Compare each mesh with the resident one: a slot posed by the last exposure
+// but not by this one differs too, and goes back to rest.
+static const char *geometry(Bank *b,Input in,const Patch *pose) {
+  if (!in.v || !in.i || !in.s || !in.nv || !in.ni || !in.ns || in.nv%8 || in.ns%4 ||
+      in.nv>UINT32_MAX || in.ni>UINT32_MAX || in.ns>UINT32_MAX)
+    return "Scene3D needs interleaved vertices, local indices and mesh ranges";
+  const uint32_t *s=in.s;
+  uint32_t meshes=in.ns/4,count=0;
+  uint64_t end=0;
+  bool packed=true;
+  for (uint32_t j=0;j<meshes;j++) {
+    uint64_t n=bank_vertices(s[4*j+1]);
+    if (s[4*j]+n>in.nv/8) return "invalid Scene3D vertex range";
+    packed&=s[4*j]==end;
+    end+=n;
+  }
+  const float **from=malloc(meshes*sizeof *from);
+  uint32_t *dirty=malloc(meshes*sizeof *dirty);
+  const char *err=from && dirty ? NULL : "Scene3D mesh allocation failed";
+  for (uint32_t j=0;j<meshes && !err;j++)
+    from[j]=in.v+8ull*s[4*j];
+  if (!err && pose) err=pose_sources(in,pose,from);
+  for (uint32_t j=0;j<meshes && !err && pose && !packed;j++)
+    if (from[j]!=in.v+8ull*s[4*j] && overlaps(s,meshes,j)) err="overlapping Scene3D sampled mesh";
+  if (!err) {
+    bool same=b->nv==in.nv && b->ni==in.ni && b->ns==in.ns && !memcmp(b->spans,s,4*in.ns) &&
+              !memcmp(b->indices,in.i,4*in.ni);
+    bool local=same && packed;
+    for (uint32_t j=0;j<meshes && same;j++) {
+      if (!memcmp(b->vertices+8ull*s[4*j],from[j],32*bank_vertices(s[4*j+1]))) continue;
+      dirty[count++]=j;
+      local&=!(s[4*j+1]&GroomBit);
+    }
+    if (!same || count) err=local ? repose(b,in,from,dirty,count) : stage_bank(b,in,from);
+  }
+  free(from);
+  free(dirty);
+  return err;
+}
 
 static bool lens_valid(const float *c) {
   V a=load3(c+BS_CAM_TARGET_X)-load3(c), b=load3(c+BS_CAM_CLOSE_TARGET_X)-load3(c+BS_CAM_CLOSE_EYE_X);
@@ -164,7 +175,7 @@ const char *pt_prepare(Scene *s,Input in,const Patch *pose,unsigned control) {
   bool multi=pose && pose->mesh==PatchMultiTag;
   if (pose && (p[BS_CAM_HISTORY_COUNT] || p[BS_CAM_HISTORY_EXTRA] || (!multi && p[BS_CAM_CLOSE_TAN_HALF_FOV])))
     return "sampled mesh needs a single spatial pose";
-  const char *err=multi ? overlay_dynamic(&s->bank,in,pose) : geometry(&s->bank,in,pose);
+  const char *err=geometry(&s->bank,in,pose);
   if (err) return err;
   if (in.nm>UINT32_MAX || (in.nm && !in.maps)) return "invalid Scene3D image bank";
   if ((err=pt_maps(&s->maps,in.maps,in.nm))) return err;

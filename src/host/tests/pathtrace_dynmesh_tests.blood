@@ -9,6 +9,13 @@ priv extern service DynMeshStatsHost {
     fn stats(mut out: [u64]) -> u64 = "bloodshot_trace_blas_stats"
 }
 
+/// Metal acceleration-structure counters, or zeros on hosts that keep none.
+priv fn dm_stats() -> [u64; 12] needs { DynMeshStatsHost } {
+    let st: [u64; 12] = [0u64; 12]
+    if std.os.target_os() == 1u8 { assert DynMeshStatsHost.stats(mut st) == 1u64 }
+    st
+}
+
 priv fn dm_grid_mesh(nx: u64, ny: u64, width: f32, height: f32) -> Mesh3D {
     let m = Mesh3D {}
     let nv = nx * ny
@@ -298,7 +305,6 @@ test "bloodshot.3d: DynamicMesh3D validates layout, duplicates, pose count, temp
 }
 
 test "bloodshot.gpu: 40k-vertex deforming mesh renders 1-pose and 2-pose shutter blur cleanly with zero NaNs" {
-    if std.os.target_os() != 1u8 { return }
     provide { Host, ui.WindowHost, std.sys.SystemStdio } {
         // 200 x 200 = 40,000 vertices, 79,202 triangles (156x the old 256-vert cap).
         let sc1 = dm_single_scene(DmSingleCfg {
@@ -400,7 +406,7 @@ test "bloodshot.gpu: multiple dynamic meshes in one frame interleave with static
 }
 
 test "bloodshot.gpu: DynamicMesh3D random-access purity matches frame 5 cold vs after frames 0..4" {
-    if std.os.target_os() != 1u8 { return }
+    let metal = std.os.target_os() == 1u8
     provide { Host, ui.WindowHost, DynMeshStatsHost, std.sys.SystemStdio } {
         for mode in 0..2 {
             let two_pose = mode == 1
@@ -413,8 +419,7 @@ test "bloodshot.gpu: DynamicMesh3D random-access purity matches frame 5 cold vs 
             let lx = PostScratch.new()
             let size = sc.spec.frame_bytes()
 
-            let st0: [u64; 12] = [0u64; 12]
-            assert DynMeshStatsHost.stats(mut st0) == 1u64
+            let st0 = dm_stats()
             dm_evict_resident_bank()?
             let cold5 = dm_render_one(sc, 5, mut sh, mut h, mut lx)?
 
@@ -423,19 +428,18 @@ test "bloodshot.gpu: DynamicMesh3D random-access purity matches frame 5 cold vs 
                 let _ = dm_render_one(sc, f, mut sh, mut h, mut lx)?
             }
             let seq5 = dm_render_one(sc, 5, mut sh, mut h, mut lx)?
-            let st1: [u64; 12] = [0u64; 12]
-            assert DynMeshStatsHost.stats(mut st1) == 1u64
+            let st1 = dm_stats()
             let refits = st1[9] - st0[9]
             let diff = dm_diff_bytes(cold5, seq5, size)
             std.sys.Stdio.eprintln("dynmesh purity two_pose=$two_pose: refits=$refits diff_bytes=$diff")
-            assert refits >= 6
+            assert !metal || refits >= 6
             assert diff == 0
         }
     }
 }
 
 test "bloodshot.gpu: 30-frame 20k-vertex 2-pose streaming keeps dynamic slots and motion-BLAS SLRU bounded" {
-    if std.os.target_os() != 1u8 { return }
+    let metal = std.os.target_os() == 1u8
     provide { Host, ui.WindowHost, DynMeshStatsHost, std.sys.SystemStdio } {
         // (d1) 30 frames of DynamicMesh3D 2-pose (200 x 100 = 20,000 verts, 39,402 tris).
         let sc = dm_single_scene(DmSingleCfg {
@@ -447,27 +451,25 @@ test "bloodshot.gpu: 30-frame 20k-vertex 2-pose streaming keeps dynamic slots an
         let h = EvalHarness.new(sc)
         let lx = PostScratch.new()
         dm_evict_resident_bank()?
-        let s_before: [u64; 12] = [0u64; 12]
+        let s_before = dm_stats()
         let s_f1: [u64; 12] = [0u64; 12]
         let s_f10: [u64; 12] = [0u64; 12]
         let s_f29: [u64; 12] = [0u64; 12]
-        assert DynMeshStatsHost.stats(mut s_before) == 1u64
         for f in 0..30 {
             let _ = dm_render_one(sc, f, mut sh, mut h, mut lx)?
-            if f == 1 { assert DynMeshStatsHost.stats(mut s_f1) == 1u64 }
-            if f == 10 { assert DynMeshStatsHost.stats(mut s_f10) == 1u64 }
-            if f == 29 { assert DynMeshStatsHost.stats(mut s_f29) == 1u64 }
+            if f == 1 { s_f1 = dm_stats() }
+            if f == 10 { s_f10 = dm_stats() }
+            if f == 29 { s_f29 = dm_stats() }
         }
         std.sys.Stdio.eprintln("dynmesh stream d1 (DynamicMesh3D 20k 2-pose x30): f1 slots=${s_f1[7]} dyn_bytes=${s_f1[8]} mtl=${s_f1[11]} | f10 slots=${s_f10[7]} dyn_bytes=${s_f10[8]} mtl=${s_f10[11]} | f29 slots=${s_f29[7]} dyn_bytes=${s_f29[8]} mtl=${s_f29[11]} refits=${s_f29[9] - s_before[9]} motion_slru=${s_f29[2]}")
-        assert s_f29[7] == 1 && s_f29[8] == s_f1[8] && s_f29[9] - s_before[9] == 30
+        assert !metal || (s_f29[7] == 1 && s_f29[8] == s_f1[8] && s_f29[9] - s_before[9] == 30)
         assert s_f29[2] == s_before[2]
 
         // (d2) 30 frames of fresh Geometry3D.shutter_mesh 2-pose (20,000 verts, 39,402 tris)
         // alongside a static subdivided sphere to verify SLRU motion-BLAS eviction & zero NaNs.
-        let m_before: [u64; 12] = [0u64; 12]
+        let m_before = dm_stats()
         let m_f16: [u64; 12] = [0u64; 12]
         let m_f29: [u64; 12] = [0u64; 12]
-        assert DynMeshStatsHost.stats(mut m_before) == 1u64
         for f in 0..30 {
             let g = Geometry3D {}
             let ball = g.add(Mesh3D.sphere(0.2, 3))
@@ -486,15 +488,15 @@ test "bloodshot.gpu: 30-frame 20k-vertex 2-pose streaming keeps dynamic slots an
             s.instance(ribbon, Transform3D {}, Material3D { emission: v3(0.9, 0.2, 0.1) })
             let px = trace_size(g, s, 16u32, 12u32)?
             for j in 0..px.len() { assert std.f32.is_finite(px[j]) }
-            if f == 16 { assert DynMeshStatsHost.stats(mut m_f16) == 1u64 }
-            if f == 29 { assert DynMeshStatsHost.stats(mut m_f29) == 1u64 }
+            if f == 16 { m_f16 = dm_stats() }
+            if f == 29 { m_f29 = dm_stats() }
         }
         let evicted = m_f29[4] - m_before[4]
         std.sys.Stdio.eprintln("dynmesh stream d2 (shutter_mesh 20k 2-pose x30): f16 motion=${m_f16[2]}/${m_f16[3]}B mtl=${m_f16[11]} | f29 motion=${m_f29[2]}/${m_f29[3]}B total_slru=${m_f29[0]}/${m_f29[1]}B evicted=$evicted scratch=${m_f29[5]}B heap=${m_f29[6]}B dyn_slots=${m_f29[7]} mtl=${m_f29[11]}")
         assert m_f29[2] <= 16
         assert m_f29[3] <= 32 * 1024 * 1024
         assert m_f29[1] <= 192 * 1024 * 1024
-        assert evicted >= 14
+        assert !metal || evicted >= 14
         assert m_f29[7] == 0
     }
 }
@@ -566,7 +568,6 @@ test "bloodshot.gpu: painted_dynamic_mesh updates per-vertex Paint3D and restore
         assert rej == (case != 4)
     }
 
-    if std.os.target_os() != 1u8 { return }
     provide { Host, ui.WindowHost } {
         for mode in 0..2u64 {
             let two_pose = mode == 1
@@ -593,6 +594,98 @@ test "bloodshot.gpu: painted_dynamic_mesh updates per-vertex Paint3D and restore
             // Frame 0 (rest white) and frame 1 (dusty brown) must differ strongly, and seeking back to 0 is bit-exact.
             assert dm_diff_bytes(f0, f1, size) > 100
             assert dm_diff_bytes(f0, f0_again, size) == 0
+        }
+    }
+}
+
+/// Each step poses its own subset of the bank, so a slot still holding the
+/// pose of the frame drawn before it would show.
+priv struct SubsetRig {
+    wall: MeshId
+    plain: DynamicMesh3D
+    pair: DynamicMesh3D
+    tinted: DynamicMesh3D
+    src: WaveGridSource
+    dust: Vec<Paint3D>
+    step: u64 = 0
+}
+
+impl Painter for SubsetRig {
+    fn draw(r: SubsetRig, sample: Sample, mut stage: Stage, mut v: ui.View<PreviewMsg>) {
+        let q = Trace3D { sample_key: .Some(17u64), spp: 8u32, bounces: 1u32, denoise_passes: 0u32 }
+        stage.scene3d.begin_shutter(dm_cam(), Camera3D { eye: v3(0.05, 0.0, 3.0), ..dm_cam() }, q)
+        stage.scene3d.directional(r.wall, v3(0.0, 0.0, -1.0), 0.5, v3(3.0, 3.0, 3.0))
+        stage.scene3d.moving_instance(r.wall, Transform3D.at(v3(0.0, 0.0, -0.6)).scaled(5.0, 5.0, 1.0),
+            Transform3D.at(v3(0.1, 0.0, -0.6)).scaled(5.0, 5.0, 1.0), Material3D { emission: v3(0.02, 0.02, 0.5) })
+        let t = r.step * NS_PER_S / 4
+        let red = Material3D { emission: v3(1.0, 0.05, 0.05) }
+        let at_plain = Transform3D.at(v3(-0.65, 0.42, 0.0))
+        if r.step % 2 == 1 {
+            stage.scene3d.dynamic_instance(r.plain, r.src, t, at_plain, red)
+        } else {
+            stage.scene3d.instance(r.plain.mesh, at_plain, red)
+        }
+        let green = Material3D { emission: v3(0.05, 1.0, 0.05) }
+        let open = Transform3D.at(v3(0.65, 0.42, 0.0))
+        let close = Transform3D.at(v3(0.55, 0.42, 0.0))
+        if r.step / 2 % 2 == 1 {
+            stage.scene3d.dynamic_shutter_instance(r.pair, r.src, t, t + NS_PER_S / 4, open, close, green)
+        } else {
+            stage.scene3d.moving_instance(r.pair.mesh, open, close, green)
+        }
+        let white = Material3D { albedo: v3(1.0, 1.0, 1.0), roughness: 1.0, base_ior: 1.0 }
+        let at_tinted = Transform3D.at(v3(0.0, -0.42, 0.0))
+        if r.step >= 4 {
+            stage.scene3d.dynamic_shutter_instance(r.tinted, r.src, t, t + NS_PER_S / 4, at_tinted, at_tinted, white)
+            if r.step >= 6 { stage.scene3d.dynamic_paint(r.tinted, r.dust.view_of()) }
+        } else {
+            stage.scene3d.instance(r.tinted.mesh, at_tinted, white)
+        }
+    }
+}
+
+priv fn dm_subset_scene(n: u64) -> Scene<SubsetRig> fails { Error } {
+    let bank = Geometry3D {}
+    let wall = bank.add(Mesh3D.panel())
+    let plain = bank.add_dynamic_mesh(dm_grid_mesh(n, n, 0.5, 0.4), false)?
+    let pair = bank.add_dynamic_mesh(dm_grid_mesh(n, n, 0.5, 0.4), true)?
+    let chalk = Vec.filled<Paint3D>(n * n, Paint3D { tint: v3(1.0, 1.0, 1.0), source: v3(0.0, 0.0, 0.0) })
+    let dust = Vec.filled<Paint3D>(n * n, Paint3D { tint: v3(0.75, 0.25, 0.04), source: v3(0.2, 0.4, 0.6) })
+    let tinted = bank.painted_dynamic_mesh(dm_grid_mesh(n, n, 0.5, 0.4), chalk.view_of(), true)?
+    let src = WaveGridSource { nx: n, ny: n, width: 0.5, height: 0.4, shift_x: 0.32, amp_z: 0.08 }
+    Scene<SubsetRig> {
+        title: "SubsetDyn"
+        spec: dm_spec(96u32, 64u32)
+        duration_ns: NS_PER_S * 2
+        tl: CompiledTimeline { tracks: [], segs: [], beats: [], duration_ns: NS_PER_S * 2 }
+        geometry: move bank
+        rig: SubsetRig { wall, plain, pair, tinted, src, dust: move dust }
+        audio: []
+    }
+}
+
+test "bloodshot.gpu: posed subsets, paint, moving instances and a camera shutter render the same in any order" {
+    provide { Host, ui.WindowHost } {
+        let sc = dm_subset_scene(12)?
+        // Drawing another film's bank in between makes every reference frame a cold one.
+        let other = dm_subset_scene(5)?
+        let sh = open_headless_for(sc.spec, sc.title, sc.fonts, sc.images)?
+        defer sh.close()
+        let h = EvalHarness.new(sc)
+        let h_other = EvalHarness.new(other)
+        let lx = PostScratch.new()
+        let size = sc.spec.frame_bytes()
+        let cold: Vec<Vec<u8>> = []
+        for step in 0..8u64 {
+            let _ = dm_render_one(other, 0, mut sh, mut h_other, mut lx)?
+            sc.rig.step = step
+            cold.push(dm_render_one(sc, 0, mut sh, mut h, mut lx)?)
+            assert step == 0 || dm_diff_bytes(cold[step], cold[step - 1], size) > 150
+        }
+        for step in [5u64, 2u64, 7u64, 0u64, 6u64, 1u64, 4u64, 3u64] {
+            sc.rig.step = step
+            let warm = dm_render_one(sc, 0, mut sh, mut h, mut lx)?
+            assert dm_diff_bytes(warm, cold[step], size) == 0
         }
     }
 }

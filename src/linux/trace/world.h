@@ -60,7 +60,8 @@ typedef struct {
   Span span;
   Tree tree;
   float *posed;
-  bool flat;
+  bool flat,live; // live: posed, or changed since the bank was staged
+  uint64_t version; // of the bank, when a live mesh last changed
 } Mesh;
 typedef struct {
   float *vertices;
@@ -69,9 +70,7 @@ typedef struct {
   uint32_t packed_nv; // float words including the active groom poses
   Mesh *meshes;
   bool deform,grooms;
-  uint64_t version,prefix;
-  float *stream;
-  uint64_t stream_cap;
+  uint64_t version,layout; // layout: the version that last moved or resized a slot
 } Bank;
 typedef struct Facet Facet;
 typedef struct {
@@ -147,8 +146,10 @@ typedef struct {
   uint64_t n;
   uint32_t mesh;
 } Patch;
-// Mirrors PATCH_MULTI_* and DYN_MESH_MAX_PER_FRAME in src/geometry/mesh/patch3d.blood.
-enum : uint32_t { PatchMultiTag=0xFFFFFFFEu, PatchMultiMagic=0x424D4431u, PatchMultiMax=256u };
+// Mirrors PATCH_MULTI_* and DYN_MESH_MAX_* in src/geometry/mesh/patch3d.blood.
+enum : uint32_t { PatchMultiTag=0xFFFFFFFEu, PatchMultiMagic=0x424D4431u, PatchMultiMax=256,
+                  PoseVertices=2097152, PoseIndices=12582912 };
+#define PoseLimit "Scene3D poses hold at most 2,097,152 vertices and 4,194,304 triangles per mesh"
 
 typedef struct {
   Bank bank;

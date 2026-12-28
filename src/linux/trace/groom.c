@@ -220,7 +220,7 @@ const char *pt_grow_guides(Bank *b,const float *packet,unsigned words) {
   b->vertices=vertices;
   b->indices=indices;
   b->packed_nv=nv;
-  b->prefix=++b->version;
+  b->layout=++b->version;
   return NULL;
 fail:
   for (unsigned i=0;i<count;i++)
