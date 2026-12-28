@@ -49,12 +49,16 @@ static void append(Stream *s,const Tree *tree,const Bank *bank,const Span *span)
   for (size_t j=first;j<s->nn;j++)
     if (s->nodes[j].count==s->base+s->nn) s->nodes[j].count=UINT32_MAX;
 }
-// Each binary SAH has (nodes + 1) / 2 leaves, each with one length word.
-static void size_mesh(Layout *p,const Mesh *m) {
-  p->nodes+=m->tree.used;
-  p->words+=(m->tree.used+1ull)/2+4ull*(m->span.length/3);
-}
 static size_t aligned(size_t n) { return (n+3)&~(size_t)3; }
+// Each binary SAH has (nodes + 1) / 2 leaves, each with one length word. A live
+// mesh keeps room for any split of its triangles, on texels of its own, so a
+// new pose never moves its neighbours.
+static void size_mesh(Layout *p,const Mesh *m) {
+  size_t n=m->span.length/3;
+  if (m->live) p->words=aligned(p->words);
+  p->nodes+=m->live ? 2*n-1 : m->tree.used;
+  p->words+=m->live ? aligned(5*n) : (m->tree.used+1ull)/2+4*n;
+}
 static size_t tile_bytes(const Exposure *e,unsigned rows) {
   Batch t={.origin=lo(6,e->height-rows),.rows=rows};
   return pt_tile(e,&t);
@@ -98,13 +102,8 @@ const char *pt_layout(const Exposure *e,Layout *p) {
   if (e->width>65535*8) return "Scene3D width exceeds wgpu dispatch limit";
   if (w->count*sizeof(DrawPacket)>BS_STORAGE_LIMIT) return "Scene3D draws exceed a 128 MiB wgpu binding";
   *p=(Layout){.vertices=bank->packed_nv/8};
-  // Align the final BLAS as well as the end of the bank. If a pose
-  // replaces it, its first leaf never shares a texel with the prefix.
-  size_t last=bank->ns/4-1;
-  for (size_t j=0;j<last;j++)
+  for (size_t j=0;j<bank->ns/4;j++)
     size_mesh(p,bank->meshes+j);
-  p->words=aligned(p->words);
-  size_mesh(p,bank->meshes+last);
   p->words=aligned(p->words);
   for (unsigned j=0;j<w->count;j++) {
     const Mesh *m=w->objects[j].canopy;
@@ -112,8 +111,9 @@ const char *pt_layout(const Exposure *e,Layout *p) {
     size_mesh(p,m);
     p->vertices+=2ull*(m->span.count&CountMask);
   }
-  p->nodes+=w->tree.used;
-  p->words=aligned(p->words+w->count+(w->tree.used+1ull)/2);
+  // Moving instances split differently on every exposure too.
+  p->nodes+=2ull*w->count-1;
+  p->words=aligned(p->words+2ull*w->count);
   const Maps *m=w->maps;
   p->sky=2*m->used;
   for (unsigned j=0;j<2*m->used;j++) {
@@ -145,69 +145,71 @@ const char *pt_layout(const Exposure *e,Layout *p) {
   }
   return NULL;
 }
-// A sampled mesh has at most 512 triangles. Leave enough room for
-// its SAH to split differently on every tap, not another static bank.
-static size_t with_slack(size_t size,size_t extra,bool paged) {
-  size_t limit=paged ? (size_t)PageWidth*MaxPages*16 : BS_STORAGE_LIMIT;
-  return size<=limit-extra ? size+extra : limit;
+// Fill one range of the node and index tables, then write it at once.
+static bool stage(Stream *s,const Layout *from,const Layout *to) {
+  s->base=from->nodes;
+  s->offset=from->words;
+  s->nodes=calloc(to->nodes-from->nodes,sizeof(Node));
+  s->words=calloc(aligned(to->words-from->words),4);
+  if (s->nodes && s->words) return true;
+  free(s->nodes);
+  free(s->words);
+  return false;
+}
+static void seek(Stream *s,const Layout *at) {
+  s->nn=at->nodes-s->base;
+  s->nw=at->words-s->offset;
+}
+static void flush(Compute *g,TraceBuffers *b,Stream *s) {
+  pt_write(g,&b->nodes,s->base*sizeof(Node),s->nodes,s->nn*sizeof(Node));
+  free(s->nodes);
+  pt_write(g,&b->indices,s->offset*4,s->words,aligned(s->nw)*4);
+  free(s->words);
 }
 static const char *hierarchy(Compute *g,TraceBuffers *b,const World *w,const Layout *p,
                              DrawPacket *draws,Batch *batch) {
   const Bank *bank=w->bank;
   size_t meshes=bank->ns/4;
   size_t nodes=p->nodes*sizeof(Node),words=p->words*4,vertices=p->vertices*32;
-  // Three residency states: exact bank, identical prefix (including
-  // indices and mesh ranges) with new pose, or full replacement. The
-  // prefix stamp is the version at its last change. The device may have
+  // The bank is resident slot by slot: replace all of it when the layout
+  // moved, otherwise only the meshes with a newer version. The device may have
   // missed host versions due to validation failures or CPU exposures.
-  bool replace=b->bank_version<bank->prefix || p->paged!=(b->nodes.view!=NULL) ||
+  bool replace=b->bank_version<bank->layout || p->paged!=(b->nodes.view!=NULL) ||
                nodes>b->nodes.capacity || words>b->indices.capacity || vertices>b->vertices.capacity;
-  size_t first=replace ? 0 : b->bank_version==bank->version ? meshes : meshes-1;
   Stream s={.eye=load3(w->c)};
   if (replace) {
     b->bank_version=0;
     uint32_t *roots=realloc(b->roots,meshes*4);
     if (!roots) return "cannot allocate mesh roots";
     b->roots=roots;
-    const Mesh *last=bank->meshes+meshes-1;
-    size_t n=last->span.length/3;
-    if (n && n<=512 && meshes>1) {
-      size_t extra=2*n-1-last->tree.used;
-      nodes=with_slack(nodes,extra*sizeof(Node),p->paged);
-      words=with_slack(words,aligned(extra/2)*4,p->paged);
-    }
     if (!pt_reserve(g,&b->nodes,p->paged,nodes) || !pt_reserve(g,&b->indices,p->paged,words) ||
         !pt_reserve(g,&b->vertices,p->paged,vertices)) return "cannot reserve Scene3D geometry";
-  } else if (first==meshes) {
-    s.base=b->node_count;
-    s.offset=b->index_count;
-  } else {
-    s.base=b->roots[first];
-    s.offset=b->pose_word;
   }
-  s.nodes=malloc((p->nodes-s.base)*sizeof(Node));
-  s.words=calloc(p->words-s.offset,4);
-  if (!s.nodes || !s.words) {
-    free(s.nodes);
-    free(s.words);
-    return "cannot pack Scene3D hierarchy";
-  }
-  if (first<meshes) {
-    size_t cut=replace ? 0 : 8ull*bank->meshes[first].span.start;
-    pt_write(g,&b->vertices,cut*4,bank->vertices+cut,(bank->packed_nv-cut)*4);
-    for (size_t j=first;j<meshes;j++) {
-      const Mesh *mesh=bank->meshes+j;
-      if (j+1==meshes) {
-        s.nw=aligned(s.nw);
-        b->pose_word=s.offset+s.nw;
-      }
-      b->roots[j]=s.base+s.nn;
+  Layout at={0},end=at;
+  for (size_t j=0,last;j<meshes;j=last) {
+    const Mesh *m=bank->meshes+j;
+    last=replace ? meshes : j+1;
+    for (size_t k=j;k<last;k++)
+      size_mesh(&end,bank->meshes+k);
+    if (!replace && m->version<=b->bank_version) { at=end; continue; }
+    at.words=aligned(at.words);
+    if (!stage(&s,&at,&end)) return "cannot pack Scene3D hierarchy";
+    for (size_t k=j;k<last;k++) {
+      const Mesh *mesh=bank->meshes+k;
+      if (mesh->live) at.words=aligned(at.words);
+      seek(&s,&at);
+      b->roots[k]=at.nodes;
       if (mesh->tree.used) append(&s,&mesh->tree,bank,&mesh->span);
+      size_mesh(&at,mesh);
     }
-    b->node_count=s.base+s.nn;
-    s.nw=aligned(s.nw);
-    b->index_count=s.offset+s.nw;
+    flush(g,b,&s);
+    size_t cut=replace ? 0 : 8ull*m->span.start;
+    pt_write(g,&b->vertices,cut*4,bank->vertices+cut,
+             replace ? bank->packed_nv*4ull : 32*bank_vertices(m->span.count));
   }
+  at.words=aligned(at.words);
+  if (!stage(&s,&at,p)) return "cannot pack Scene3D hierarchy";
+  seek(&s,&at);
   size_t next=bank->packed_nv/8;
   for (unsigned j=0;j<w->count;j++) {
     const Object *o=w->objects+j;
@@ -225,10 +227,7 @@ static const char *hierarchy(Compute *g,TraceBuffers *b,const World *w,const Lay
   }
   batch->top=s.base+s.nn;
   append(&s,&w->tree,bank,NULL);
-  pt_write(g,&b->nodes,s.base*sizeof(Node),s.nodes,s.nn*sizeof(Node));
-  free(s.nodes);
-  pt_write(g,&b->indices,s.offset*4,s.words,aligned(s.nw)*4);
-  free(s.words);
+  flush(g,b,&s);
   b->bank_version=bank->version;
   return NULL;
 }

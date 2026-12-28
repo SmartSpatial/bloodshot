@@ -311,7 +311,10 @@ Encoder                                   AVAssetWriter (H.264, HEVC, ProRes 444
   writer, invalid vertex, non-final mesh, endpoint motion, or temporal tracing fails validation
   rather than falling back to rest. When the static prefix matches, the host rebuilds only that
   mesh's BLAS and publishes vertices on success; static draws restore rest vertices, geometry
-  changes clear raw history, and sampled draws bypass frame reuse.
+  changes clear raw history, and sampled draws bypass frame reuse. On Linux and Windows,
+  `trace/dynmesh.h` reads the same `Patch3D` and `DynamicMesh3D` packets: a mesh whose vertices
+  differ from the resident ones, posed now or returning to rest, gets a new CPU BVH, and the wgpu
+  tracer uploads only that slot.
 - **Ray transport.** `pathtrace_mac.m` caches mesh buffers and BLAS by content and builds a TLAS
   per exposure; growing a bank retains prior BLAS only after verifying all prior range, index,
   and vertex bytes. `pathtrace_sampling_mac.m` Owen-scrambles bit-reversed Sobol digits with a
