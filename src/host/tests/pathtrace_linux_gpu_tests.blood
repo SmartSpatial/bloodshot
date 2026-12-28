@@ -339,7 +339,8 @@ test "bloodshot.gpu: Linux GPU denoiser matches the CPU filter on every surface,
         let cpu_log = linux_gpu_spawn("BLOODSHOT_GPU_DENOISE", "0", "target/linux_denoise_cpu.bin")?
         assert !cpu_log.contains("denoiser on the GPU")
         assert !gpu_log.contains("GPU denoiser off")
-        if gpu_log.contains("trace: wgpu") {
+        // Integrated GPUs (type 2) leave the filter to the CPU.
+        if gpu_log.contains("trace: wgpu") && !gpu_log.contains(", type=2") {
             assert gpu_log.contains("denoiser on the GPU, 3 passes, 1 strips")
             assert gpu_log.contains("denoiser on the GPU, 4 passes, 1 strips")
             assert gpu_log.contains("denoiser on the GPU, 3 passes, 2 strips")
