@@ -369,6 +369,14 @@ priv fn probe_env_json() -> str {
             desc: "Selects Linux path-tracer backend.",
         }),
         probe_env_item(ProbeEnvItem {
+            name: "BLOODSHOT_RAY_QUERY", values: "0", def_val: "unset", scope: "pathtrace",
+            desc: "Set to 0 to trace wgpu rays in the shader instead of on ray tracing hardware.",
+        }),
+        probe_env_item(ProbeEnvItem {
+            name: "BLOODSHOT_GPU_DENOISE", values: "0|1", def_val: "1, or 0 on Windows", scope: "pathtrace",
+            desc: "Denoises plates that wgpu traced on the GPU (1) or on the CPU (0).",
+        }),
+        probe_env_item(ProbeEnvItem {
             name: "BLOODSHOT_WGPU_BACKEND", values: "auto|vulkan|d3d12", def_val: "auto", scope: "windows",
             desc: "Selects Windows wgpu backend (case-insensitive; auto prefers Vulkan over D3D12).",
         }),

@@ -575,6 +575,7 @@ const char *pt_raw(Scene *s,Exposure *e) {
   e->has_groups=false;
   const char *err=pt_gpu(s,e,&dispatched);
   if (dispatched) plate_roi_reset(e);
+  e->on_gpu=dispatched;
   if (!err && !dispatched) {
     if (!(e->control&Generic)) pt_specialize(e->world);
     err=pt_bake(e);
@@ -616,7 +617,7 @@ const char *pt_render(Scene *s,unsigned w,unsigned h,const float *backdrop,float
   if (error) goto done;
   bool need_denoise=c[BS_CAM_DENOISE_PASSES]!=0;
   bool filter_here=need_denoise && !c[BS_CAM_HISTORY_COUNT];
-  bool need_guide=filter_here || (aov.mask&PtAovGuides)!=0;
+  bool need_guide=filter_here || s->reveal.mode!=0u || (aov.mask&PtAovGuides)!=0;
   bool need_media=(aov.mask&PtAovMedia)!=0;
   bool need_matte=(aov.mask&PtAovMatte)!=0;
   bool need_groups=(aov.mask&PtAovLightGroups)!=0;
@@ -667,6 +668,7 @@ const char *pt_render(Scene *s,unsigned w,unsigned h,const float *backdrop,float
   if ((error=pt_photons(&e))) goto done;
   if ((error=pt_shafts(&e))) goto done;
   if ((aov.mask&(PtAovMedia|PtAovMatte|PtAovLightGroups)) && (error=pt_aov_write(&aov,PtAovMedia|PtAovMatte|PtAovLightGroups,&e,tick))) goto done;
+  if (s->reveal.mode) pt_reveal_apply(&e,&s->reveal);
   for (size_t j=0;j<n;j++) {
     V4 v=e.output[j];
     if (!finite3(v.xyz) || !isfinite(v.w)) { error="non-finite Scene3D sample"; goto done; }
