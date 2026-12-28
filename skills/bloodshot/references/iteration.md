@@ -6,7 +6,7 @@ Lock the reference, frame, seed and camera. Predict one difference. Pick the che
 |---|---|
 | Does the API exist? | `./scripts/bloodshot catalog "Scene3D.diffuser" --limit 3 --json`. Indexes functions, types, recipes and `pub` struct fields (with docstrings and defaults). Read `signature` and `///` at `source`. |
 | Which frames fail CPU checks? | `./target/<film> --lint --json` collects up to 64 defects (`VerifyConfig.max_defects`). Narrow with `--from`/`--to`, `--beat` or `--chunk`, or stop on the first with `--fail-fast`. |
-| Did a word move? | `./scripts/bloodshot inspect copper_relay f90` for JSON. Compare two dumps with `./scripts/bloodshot state-diff a.json b.json`. |
+| Did a word move? | `./scripts/bloodshot inspect copper_relay f90` (or `--dump-layout f88,f90` / `f88..f92` / `f88..=f92` for `{"frames":[...]}`) for JSON with post-layer `view_rect` and `Stage.tag` regions. Compare two single-frame dumps with `./scripts/bloodshot state-diff a.json b.json`. |
 | Where is the fastest action? | `./scripts/bloodshot scout <film>` on a film with `Stage.subject` marks. The CPU projects the supplied extremities and suggests picks. |
 | Does the pose work? | `--still target/pose.png --at f90 --shutter-deg 0` on the film. A bare `--still` skips outer accumulation, but a 3D painter can still use the in-path shutter. |
 | Does the exposure work? | `./scripts/bloodshot frame copper_relay f90 target/frame.png` uses `--still` with `--match-render`. For several exposures, use one batch below. |
@@ -65,7 +65,7 @@ Run the pure-Blood [sheet CLI](../../../src/cli/sheet.blood) through the `sheet`
 ./target/celadon --pick 960,540 --at f57 --pick-dist 1,2,3 --json
 ```
 
-`--crop x,y,w,h[@time]` takes a rectangle **inside the output**, in physical pixels from the top left (`@time` defaults to `--at`). Here `--scale` magnifies the slice 1–4× by nearest neighbor. Expect an 840×540 PNG. On macOS MetalRT (non-temporal 3D), [render_crop](../../../src/host/capture/render_loop.blood) is a **true region render**: it traces only the ROI (plus a filter/OIDN halo) while keeping full-frame projection, aspect and per-pixel RNG keys. Flat 2D shots and temporal 3D still render the whole frame and slice it.
+`--crop x,y,w,h[@time]` takes a rectangle **inside the output**, in physical pixels from the top left (`@time` defaults to `--at`). Here `--scale` magnifies the slice 1–4× by nearest neighbor. Expect an 840×540 PNG. On macOS MetalRT and the Linux/Windows CPU tracer (non-temporal 3D), [render_crop](../../../src/host/capture/render_loop.blood) is a **true region render**: it traces only the ROI (plus its spatial-filter, bilateral-air, or OIDN halo) while keeping full-frame projection, aspect and per-pixel RNG keys. Flat 2D shots, temporal 3D, and (on Linux/Windows) photon-caustic or `wgpu` renders still render the whole frame and slice it.
 
 On macOS MetalRT and the Linux/Windows CPU tracer, `--pick x,y` (run directly on the built binary) inspects the [3D hit](../../../src/host/ffi/pick.blood): position, shading/geometric normals, UV, material, reflection ray, `aim_highlight` lamp positions for `--pick-dist` (default `1,2,3`), and per-light (up to 64), environment and indirect shares. Pass a chosen point to [`aim_highlight`](lighting.md#put-a-stripe-on-a-curved-rim). Inside the interactive [viewer](../../../src/host/viewer/viewer_pick.blood), cursor picking tests a CPU ray at shutter open. To isolate a reflection visually, change one light and compare [the same view](rendering.md#measure-two-pictures).
 

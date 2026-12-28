@@ -32,7 +32,7 @@ core  <  scene  <  verify  <  host  <  leaf
 |---|---|---|
 | `core` | `src/core/`, `src/core/math/`, `src/core/anim/` | Time (`Fps`, `Span`, `Stagger`), `CompiledTimeline`, `Ease`, springs, `Seq`/`Prop`, `ReelPlan`, `BeatGrid`, linear algebra/L-BFGS-B/rationals, temporal keyframes |
 | | `src/core/color/`, `src/core/noise/`, `src/core/space/` | Color transforms, procedural noise fields, and 3D layer-space transforms |
-| | `src/geometry/mesh/`, `src/geometry/io/`, `src/geometry/sdf/` | Procedural meshes, splines, KD-tree, OBJ/glTF/GLB I/O, and dense/sparse SDF meshing |
+| | `src/geometry/mesh/`, `src/geometry/io/`, `src/geometry/sdf/`, `src/geometry/svg/` | Procedural meshes, splines, KD-tree, OBJ/glTF/GLB I/O, dense/sparse SDF meshing, and reusable SVG path geometry |
 | | `src/shading/materials/`, `src/shading/texture/`, `src/shading/grade/`, `src/shading/stamps/` | `Material3D` and `pkg/materials` adapter, 2D/3D textures, `CinemaGrade`, `ShaderKind`, `Surface`, `InkWater`, and custom shader stamps |
 | | `src/scene/`, `src/scene/assembly/`, `src/scene/camera/` | `Scene3D` and ABI packets, lighting/daylight/IES, budgets, `bloodshot.shot` 3D assembly DSL, and 3D cameras |
 | | `src/character/rig/`, `src/character/solve/`, `src/character/motion/`, `src/character/mesh/`, `src/character/eval/` | 2D/3D rigs, visemes, skeletal solvers, locomotion/dynamics, skinning/BVH, and evaluation benchmarks |
@@ -42,7 +42,7 @@ core  <  scene  <  verify  <  host  <  leaf
 | | `src/stage/effects/`, `src/stage/transitions/`, `src/stage/kit/`, `src/stage/comp/`, `src/stage/tracking/` | Layer effects, transitions/impulses, screen-life kit (including `audio_draw`), compositions, and CPU tracking |
 | | `src/audio/`, `src/edit/` | WAV/BS.1770-4 facade (`pkg/audio`), `SampleKit`, `MixGraph`, `Ensemble`, analysis, and NLE edit sequences |
 | `verify` | `src/verify/`, `src/verify/measure/`, `src/verify/picture/`, `src/verify/audio/`, `src/verify/scene/` | Picture/temporal rules, reference comparison and AOV metrics, flash/flicker/seam QA, audio QA, and 3D clearance/fluid gates |
-| `host` | `src/host/ffi/`, `src/host/capture/`, `src/host/encode/`, `src/host/io/`, `src/host/viewer/` | `Host` FFI, capture/shutter loop, streaming encoders, asset/audio/EXR/PBR-cache I/O, and interactive preview/viewer |
+| `host` | `src/host/ffi/`, `src/host/capture/`, `src/host/encode/`, `src/host/io/`, `src/host/viewer/`, `src/host/worker/` | `Host` FFI, capture/shutter loop, streaming encoders, asset/audio/EXR/PBR-cache I/O, interactive preview/viewer, and viewer worker/IPC |
 | | `src/host/commands/`, `src/host/measure/`, `src/host/image/`, `src/host/qa/`, `src/host/character/`, `src/host/tracking/`, `src/host/tests/` | Film CLI/params, measure/probe, image/flash-limit, and QA CLIs, performance and tracking hosts, and host/GPU/path-tracer tests |
 | | `src/project/doc/`, `src/project/schema/`, `src/project/ops/`, `src/project/render/`, `src/project/media/`, `src/project/plate/` | Project documents/JSON/manifests, schema contract, edit ops, render/pack/scopes, media/loudness, and stream-plate/EXR |
 | | `src/project/text/`, `src/project/tracking/`, `src/project/cleanup/`, `src/project/host/`, `src/project/cli/` | Captions/typography/SVG, pin/stabilize/surface tracking, clone/occlude/qualify, Metal project host, and `project` CLI |
@@ -498,10 +498,10 @@ Defects are caught at the cheapest layer that can see them:
    0 `advice`; only `unwired_export` within the ratchet cap is allowed), and
    `tools/lexicon.blood --check` enforces banned suffixes, `.None` variants, zero `pub` items in
    `*_tests.blood`, plural test-file naming, no `foo/foo.blood`, and the studio folder-breadth cap
-   (`≤ 25` non-test `.blood` files per folder; `src/` max is 21, in `src/host/viewer`).
+   (`≤ 25` non-test `.blood` files per folder; `src/` max is 20).
 6. **File sizes and hygiene:** engine `.blood` files under 750 non-test lines and 800 total;
    every `.c`, `.m`, and `.h` in `src/mac/`, `src/linux/`, `src/win/`, and `src/gpu/` at most 750
-   lines; every non-vendor `src/**/*.inc` at most 750 lines; every `src/mac/*.m` and non-vendor
+   lines; every non-vendor `src/**/*.inc` and `scripts/**/*.sh` at most 750 lines; every `src/mac/*.m` and non-vendor
    `src/{linux,win}/**/*.c` listed in `c_sources` (macOS Obj-C compiled with warnings fatal and
    `BLOODSHOT_EXPORT` matching macOS externs 1:1); plus shader/traversal hygiene guards.
 7. **Zero Python:** `tools/python_files.blood` rejects any Python file, Python shebang, or inline
