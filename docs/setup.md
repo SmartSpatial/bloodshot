@@ -114,6 +114,8 @@ blood run tools/linux_proof.blood
   [three patches](../scripts/patches/): they expose wgpu-core's acceleration structures in
   C, and backport [wgpu #11270](https://github.com/gfx-rs/wgpu/pull/11270) so the CPU never
   reads back stale pixels ([wgpu #9306](https://github.com/gfx-rs/wgpu/issues/9306)).
+  `BLOODSHOT_GPU_INFO=1` then reports `rays=hardware`; `BLOODSHOT_RAY_QUERY=0` traces in
+  the shader instead.
 * Under WSL2, set `WGPU_ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER=1` (or `true`) to
   let the headless `wgpu-native` compute tracer see non-conformant Vulkan
   adapters such as Mesa Dozen instead of only `llvmpipe`. It is off by default,
@@ -212,7 +214,8 @@ source target/win/env.sh
   active `MatExt` likewise fall back to the CPU tracer under
   `BLOODSHOT_TRACE=auto` (and fail with an error under `BLOODSHOT_TRACE=wgpu`).
   Set `BLOODSHOT_GPU_INFO=1` (any set value) to log the selected
-  adapter and GPU diagnostics to stderr.
+  adapter and GPU diagnostics to stderr. Hardware ray queries need Vulkan and
+  `-RayQuery`.
 - **Video encoding.** `--backend ffmpeg` uses software encoding (`libx264` /
   `libx265`, requires the `gpl` FFmpeg build); `--backend nvenc` and
   `--backend mf` select FFmpeg's NVIDIA or Media Foundation encoders

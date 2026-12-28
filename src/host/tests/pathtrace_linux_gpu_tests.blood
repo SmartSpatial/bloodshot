@@ -1,7 +1,7 @@
 /// Hardware ray queries against the shader's own traversal (BLOODSHOT_RAY_QUERY=0)
-/// on Linux, in one exposure that needs both: still draws, two kinds of moving
-/// draw, refraction and hidden lights. Both children share their
-/// sample streams, so the two images must agree and not merely converge.
+/// on Linux and Windows, in one exposure that needs both: still draws, two kinds of
+/// moving draw, refraction and hidden lights. Both children share their sample
+/// streams, so the two images must agree and not merely converge.
 /// Without ray query support both children take the same path.
 namespace bloodshot
 
@@ -55,34 +55,21 @@ priv fn linux_gpu_read(path: str) -> Vec<f32> needs { std.sys.Fs } fails { std.s
     move out
 }
 
-priv fn linux_gpu_spawn(exe: str, setting: str, path: str) -> str
+priv fn linux_gpu_spawn(name: str, value: str, path: str) -> str
     needs { std.sys.Env, std.sys.Process } fails { Error, std.sys.IoError } {
-    let cmd = std.sys.command("/usr/bin/env")
-    cmd.args = [
-        "-u", "BLOODSHOT_TRACE", "-u", "BLOODSHOT_SPP", "-u", "BLOODSHOT_BOUNCES", "-u", "BLOODSHOT_RAY_QUERY"
-        "BLOODSHOT_GPU_INFO=1", "BLOODSHOT_LINUX_GPU_OUT=$path",
-    ]
-    if setting.len() > 0 { cmd.args.push("BLOODSHOT_RAY_QUERY=$setting") }
-    cmd.args.push(exe.clone())
-    let i = 0u64
-    loop {
-        match std.sys.Env.arg(i) {
-            .Some(a) => {
-                cmd.args.push(a)
-                i += 1
-            }
-            .None => break
-        }
-    }
-    let out = std.sys.Process.run_status(cmd)?
+    let set: Vec<(str, str)> = [("BLOODSHOT_GPU_INFO", "1"), ("BLOODSHOT_LINUX_GPU_OUT", path.clone())]
+    if name.len() > 0 { set.push((name.clone(), value.clone())) }
+    let out = reexec_self_with_env(
+        ["BLOODSHOT_TRACE", "BLOODSHOT_SPP", "BLOODSHOT_BOUNCES", "BLOODSHOT_RAY_QUERY"], set.view_of(),
+    )?
     if !(out.status is std.sys.Exit.Code { code: 0u8 }) {
-        fail err(ErrorKind.Host, "linux ray query child failed: ${out.stdout} ${out.stderr}")
+        fail err(ErrorKind.Host, "GPU trace child failed: ${out.stdout} ${out.stderr}")
     }
     move out.stderr
 }
 
 test "bloodshot.gpu: Linux hardware ray queries match the shader traversal across still and moving draws" {
-    if std.os.target_os() != 0u8 { return }
+    if std.os.target_os() == 1u8 { return }
     provide { Host, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemStdio } {
         let role = std.sys.Env.var("BLOODSHOT_LINUX_GPU_OUT") ?? ""
         if role.len() > 0 {
@@ -90,9 +77,8 @@ test "bloodshot.gpu: Linux hardware ray queries match the shader traversal acros
             return
         }
         std.sys.Fs.make_dir_all("target") ?? ()
-        let exe = std.sys.Process.self_path()?
-        let hard_log = linux_gpu_spawn(exe, "", "target/linux_query_hard.bin")?
-        let soft_log = linux_gpu_spawn(exe, "0", "target/linux_query_soft.bin")?
+        let hard_log = linux_gpu_spawn("", "", "target/linux_query_hard.bin")?
+        let soft_log = linux_gpu_spawn("BLOODSHOT_RAY_QUERY", "0", "target/linux_query_soft.bin")?
         assert !soft_log.contains("rays=hardware")
         assert !hard_log.contains("hardware ray queries off")
         let hard = linux_gpu_read("target/linux_query_hard.bin")?
