@@ -1,10 +1,11 @@
 // Shared WebGPU canvas helpers for the Linux and Windows shutter backends.
 // Included by src/linux/canvas.c and src/win/canvas.c before geometry.h.
 #pragma once
+#include "grade.h"
 #include "../gpu/cinema_abi.h"
 #include "../gpu/color_transfer_abi.h"
 #include "../mac/err_shared.h"
-#include "grade.h"
+#include "compute.h"
 #include <math.h>
 #include <stddef.h>
 #include <stdint.h>
