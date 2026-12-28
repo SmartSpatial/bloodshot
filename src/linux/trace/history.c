@@ -55,7 +55,7 @@ static Slot *lookup(History *h,const float *p,unsigned age,Slot *fallback,bool *
   h->used[choice]=++h->clock;
   return &h->slots[choice];
 }
-static const char *record(Scene *s,History *h,Exposure e,V4 *tmp,Slot *slot,bool *has_matte,bool *has_groups) {
+static const char *record(Scene *s,History *h,Exposure e,V4 *tmp,Slot *slot,bool *has_groups) {
   size_t n=(size_t)e.width*e.height;
   if (!slot->key) {
     slot->key=malloc(4ull*s->stride);
@@ -89,7 +89,6 @@ static const char *record(Scene *s,History *h,Exposure e,V4 *tmp,Slot *slot,bool
   e.budget=budget;
   const char *err=pt_raw(s,&e);
   if (err) { discard(slot); return err; }
-  if (has_matte) *has_matte=e.has_matte;
   if (has_groups) *has_groups=e.has_groups;
   // A tight spatial prefilter of this exposure only. Filtering the blend
   // instead can leak stale illumination into a newly uncovered pixel.
@@ -141,7 +140,7 @@ const char *pt_temporal(Scene *s,Exposure *e,V4 *tmp) {
   const char *err=NULL;
   unsigned hits=0,reads=0;
   if (hit && !e->media && !e->matte && !e->groups) hits++;
-  else if ((err=record(s,h,*e,tmp,source,&e->has_matte,&e->has_groups))) goto done;
+  else if ((err=record(s,h,*e,tmp,source,&e->has_groups))) goto done;
   reads++;
   memcpy(e->output,source->raw,n*sizeof(V4));
   if (e->guide) memcpy(e->guide,source->guide,n*sizeof(Guide));
@@ -169,7 +168,7 @@ const char *pt_temporal(Scene *s,Exposure *e,V4 *tmp) {
     m.past=&w;
     m.prior=lookup(h,past,age,&prior,&hit);
     if (hit) hits++;
-    else err=record(s,h,old,tmp,m.prior,NULL,NULL);
+    else err=record(s,h,old,tmp,m.prior,NULL);
     if (!err) bs_rows(e->height,pt_project_row,&m);
     pt_release(&w);
     if (err) goto done;

@@ -571,7 +571,6 @@ static void row(void *ptr,unsigned y) { Exposure *e=ptr; pixels(e,e->roi_y+y,fal
 const char *pt_raw(Scene *s,Exposure *e) {
   bool dispatched=false;
   e->has_glossy=false;
-  e->has_matte=false;
   e->has_groups=false;
   const char *err=pt_gpu(s,e,&dispatched);
   if (dispatched) plate_roi_reset(e);
@@ -586,7 +585,6 @@ const char *pt_raw(Scene *s,Exposure *e) {
       if (e->cropped) plate_clear_roi(e);
       bs_rows(e->roi_h,simple ? direct_row : row,e);
       if (e->glossy) e->has_glossy=true;
-      if (e->matte) e->has_matte=true;
       if (e->groups) e->has_groups=true;
     }
     free(e->di); e->di=NULL;

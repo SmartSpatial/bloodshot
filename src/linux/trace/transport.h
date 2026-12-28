@@ -104,7 +104,6 @@ typedef struct {
   Guide *guide;
   PtMedia *media;
   V *matte;
-  bool has_matte;
   PtLightGroups *groups;
   bool has_groups;
   const uint32_t *budget;
