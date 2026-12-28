@@ -562,7 +562,7 @@ priv fn TraceBenchScene.build_subsurface_wax(geom: TraceBenchGeometry, spec: Tra
 /// 13. A groomed tuft on a dark ball between a key and a rim light (thin fibres and hair lobes).
 priv fn TraceBenchScene.build_hair_tuft(geom: TraceBenchGeometry, spec: TraceBenchFrameSpec) -> Scene3D {
     let s = Scene3D {}
-    let cam = Camera3D { eye: v3(0.0, 0.75, 2.6), target: v3(0.05, 0.60, 0.0), focus_distance: 2.6, fov_y_deg: 34.0 }
+    let cam = Camera3D { eye: v3(0.05, 0.95, 1.6), target: v3(0.10, 0.76, 0.0), focus_distance: 1.6, fov_y_deg: 34.0 }
     s.begin(cam, Trace3D { environment: v3(0.10, 0.11, 0.13), ..spec.trace(4u32) })
     let pose = Transform3D.at(v3(0.0, 0.30, 0.0)).scaled(0.42, 0.42, 0.42)
     s.instance(geom.sphere, pose, TraceBenchScene.matte(0.16, 0.12, 0.10))
@@ -627,7 +627,7 @@ priv fn TraceBenchScene.build_medium_cloud(geom: TraceBenchGeometry, spec: Trace
 /// 16. A spot focused by a tinted glass ball onto a matte floor (forward photon map).
 priv fn TraceBenchScene.build_photon_caustic(geom: TraceBenchGeometry, spec: TraceBenchFrameSpec) -> Scene3D {
     let s = Scene3D {}
-    let cam = Camera3D { eye: v3(0.0, 1.3, 2.4), target: v3(0.1, 0.20, 0.0), focus_distance: 2.6, fov_y_deg: 38.0 }
+    let cam = Camera3D { eye: v3(0.0, 1.3, 2.4), target: v3(0.1, 0.30, 0.0), focus_distance: 2.6, fov_y_deg: 38.0 }
     s.begin(cam, Trace3D { photons: 65536u32, environment: v3(0.04, 0.05, 0.07), ..spec.trace(4u32) })
     s.instance(geom.panel, TraceBenchGeometry.quad_pose(v3(0.0, 0.0, 0.0), v3(6.0, 0.0, 0.0), v3(0.0, 0.0, -6.0)),
         TraceBenchScene.matte(0.74, 0.72, 0.68))
