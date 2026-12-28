@@ -246,18 +246,16 @@ test "bloodshot.gpu: Linux hardware ray queries show the lowest of coincident dr
         let cpu = linux_gpu_read("target/linux_ties_cpu.bin")?
         let light = 0.0f32
         let gap = 0.0f32
-        let gpu_blue = 0.0f32
-        let cpu_blue = 0.0f32
+        let blue = 0.0f32
         for i in 0..(cpu.len() / 4) {
             light += cpu[4 * i] + cpu[4 * i + 2]
             gap += (gpu[4 * i] + gpu[4 * i + 2] - cpu[4 * i] - cpu[4 * i + 2]).abs()
-            gpu_blue += gpu[4 * i + 2]
-            cpu_blue += cpu[4 * i + 2]
+            blue += gpu[4 * i + 2]
         }
-        std.sys.Stdio.eprintln("coincident surfaces: light=$light gap=$gap blue=$gpu_blue, C tracer blue=$cpu_blue")
-        assert light > 1000.0 && gap < 0.001 * light && gpu_blue == 0.0
-        // Rounding in its box tests costs the C tracer a few of the draws.
-        assert cpu_blue < 0.05 * light
+        std.sys.Stdio.eprintln("coincident surfaces: light=$light gap=$gap blue=$blue")
+        // The C tracer settles the light alone: when a flat draw's box rounds to just
+        // behind a hit on its twin, it skips the draw, even if that is the lower one.
+        assert light > 1000.0 && gap < 0.001 * light && blue == 0.0
     }
 }
 
