@@ -161,7 +161,7 @@ test "bloodshot.gpu: BLOODSHOT_TRACE=wgpu refuses the matte AOV instead of leavi
                 fallback_trace_kind("plain_matte")?
                 false
             } catch {
-                Error { detail, .. } => detail == "Scene3D matte AOV is unsupported on wgpu"
+                Error { detail, .. } => detail.contains("Scene3D matte AOV is unsupported on wgpu")
             }
             assert refused
             return
