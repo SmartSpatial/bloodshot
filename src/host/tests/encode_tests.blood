@@ -424,7 +424,7 @@ test "bloodshot.encode: Backend.Nvenc rejects invalid formats and MediaFoundatio
             Encoder.abort(move enc)
             false
         } catch {
-            Error { detail, .. } => detail.contains("nvenc requires opaque H.264 or HEVC on Linux or Windows")
+            Error { detail, .. } => detail.contains("nvenc requires opaque H.264, HEVC or AV1 on Linux or Windows")
         }
         let bad_fmt = RenderOptions { format: Format.WebmVp9, backend: Backend.Nvenc, ..RenderOptions {} }
         assert try {
@@ -432,7 +432,7 @@ test "bloodshot.encode: Backend.Nvenc rejects invalid formats and MediaFoundatio
             Encoder.abort(move enc)
             false
         } catch {
-            Error { detail, .. } => detail.contains("nvenc requires opaque H.264 or HEVC on Linux or Windows")
+            Error { detail, .. } => detail.contains("nvenc requires opaque H.264, HEVC or AV1 on Linux or Windows")
         }
         if std.os.target_os() == 0u8 {
             let mf_linux = RenderOptions { format: Format.Mp4H264, backend: Backend.MediaFoundation, ..RenderOptions {} }
@@ -474,7 +474,7 @@ test "bloodshot.encode: Encoder.open reports OS-specific draft and bitrate backe
             assert try {
                 let enc = Encoder.open("target/rate_auto_bad.mp4", spec, none.view_of(), rate_auto)?
                 Encoder.abort(move enc)
-                false
+                nvenc_fault(rate_auto, 1920, 1080) is .None
             } catch {
                 Error { detail, .. } => detail == expected_rate && !detail.contains("VideoToolbox")
             }
@@ -650,5 +650,109 @@ test "bloodshot.encode: write_frame failure preserves FFmpeg stderr and reaps ch
         let close_msg = try { Encoder.close(move enc_b)?; "" } catch { Error { detail, .. } => detail }
         assert close_msg.contains("no_such_codec_bloodshot")
         assert !std.sys.Fs.exists(out_b)?
+    }
+}
+
+priv fn sized_spec(width: u32, height: u32) -> CanvasSpec {
+    CanvasSpec { width_px: EvenPx(width), height_px: EvenPx(height), fps: Fps(30u32), scale: BackingScale.OneX, ..CanvasSpec.hd1080p60() }
+}
+
+test "bloodshot.encode: NVENC writes Main10 and AV1 from 16-bit RGB with its own rate control" {
+    let spec = CanvasSpec.hd1080p60()
+    let none: Vec<AudioClip> = []
+    for format in [Format.Mp4Hevc10, Format.Mp4Av1] {
+        let cmd = build_ffmpeg_cmd("o.mp4", spec, none.view_of(), RenderOptions { format, backend: Backend.Nvenc, crf: 20u8, ..RenderOptions {} })
+        let av = cmd.args.view_of()
+        let hevc = format is Format.Mp4Hevc10
+        assert args_has_pair(av, "-pixel_format", "rgb48le")
+        assert args_has_pair(av, "-c:v", if hevc { "hevc_nvenc" } else { "av1_nvenc" })
+        assert args_has_pair(av, "-profile:v", "main10") == hevc
+        assert args_has_pair(av, "-tag:v", "hvc1") == hevc
+        assert args_has_pair(av, "-preset", "p5") && args_has_pair(av, "-cq", "20") && args_has_pair(av, "-b:v", "0")
+        assert args_has_pair(av, "-colorspace", "bt709")
+        assert !args_contains(av, "-crf") && !args_contains(av, "-pix_fmt")
+        let p010 = false
+        for a in av { if a.contains("format=p010le") { p010 = true } }
+        assert p010
+    }
+}
+
+test "bloodshot.encode: Backend.Auto takes NVENC only for formats and sizes a test encode proves" {
+    provide { std.sys.SystemProcess, std.sys.Stdio.Capture, Host } {
+        let auto = RenderOptions { format: Format.Mp4H264, ..RenderOptions {} }
+        // A size no other test uses: the answer is remembered for the whole process.
+        let spec = sized_spec(642u32, 362u32)
+        if std.os.target_os() == 1u8 {
+            assert resolve_backend(auto, spec).backend is Backend.Auto
+            assert !nvenc_gave_out(auto, spec, err(ErrorKind.Encode, "VideoToolbox failed"))
+            return
+        }
+        let works = nvenc_fault(auto, 642, 362) is .None
+        assert resolve_backend(auto, spec).backend == (if works { Backend.Nvenc } else { Backend.Auto })
+        // Formats, layouts and grain NVENC cannot match stay on their software path.
+        for opts in [
+            RenderOptions { format: Format.Mp4Hevc10, ..auto }, RenderOptions { format: Format.Mp4Av1, ..auto },
+            RenderOptions { format: Format.WebmVp9, ..auto }, RenderOptions { transparent: true, ..auto },
+            RenderOptions { crf: 0u8, ..auto }, RenderOptions { print_roll: true, ..auto },
+            RenderOptions { backend: Backend.Ffmpeg, ..auto },
+        ] {
+            assert resolve_backend(opts, spec).backend == opts.backend
+        }
+        // Every NVENC generation refuses H.264 this small.
+        assert resolve_backend(auto, sized_spec(64u32, 64u32)).backend is Backend.Auto
+        let grain = RenderOptions { format: Format.Mp4Av1, backend: Backend.Nvenc, film_grain: 8u8, ..auto }
+        assert resolve_backend(grain, spec).backend is Backend.Ffmpeg
+        assert resolve_backend(RenderOptions { film_grain: 0u8, ..grain }, spec).backend is Backend.Nvenc
+
+        // An encoder that opens in the test and fails later is not chosen again at that size.
+        let lost = err(ErrorKind.Encode, "ffmpeg exited non-zero: [h264_nvenc @ 0x1] OpenEncodeSessionEx failed: out of memory (10)")
+        assert !nvenc_gave_out(auto, spec, err(ErrorKind.Encode, "ffmpeg exited non-zero: No space left on device"))
+        assert !nvenc_gave_out(RenderOptions { backend: Backend.Nvenc, ..auto }, spec, lost)
+        assert !nvenc_gave_out(RenderOptions { draft: true, ..auto }, spec, lost)
+        assert resolve_backend(auto, spec).backend == (if works { Backend.Nvenc } else { Backend.Auto })
+        assert nvenc_gave_out(auto, spec, lost)
+        assert resolve_backend(auto, spec).backend is Backend.Auto
+        assert (std.sys.Stdio.Capture.stderr_text() ?? "").contains("h264_nvenc failed, starting over in software")
+    }
+}
+
+/// What ffprobe reads from five NVENC frames, or `want` itself where NVENC cannot write `format`.
+priv fn nvenc_movie(format: Format, want: str) -> str
+    needs { std.sys.Fs, std.sys.Process, Host } fails { std.sys.IoError } {
+    let (pid, nonce) = std.sys.Fs.temp_seed("nvenc")
+    let root = "target/nvenc-$pid-$nonce"
+    std.sys.Fs.make_dir_all(root)?
+    defer { std.sys.Fs.remove_tree(root) ?? () }
+    let path = "$root/out.mp4"
+    let opts = RenderOptions { format, backend: Backend.Nvenc, ..RenderOptions {} }
+    let none: Vec<AudioClip> = []
+    let grey: Vec<u8> = Vec.filled(320 * 180 * (if nvenc_wide(opts) { 6 } else { 4 }), 96u8)
+    let job = EncClipJob { spec: sized_spec(320u32, 180u32), opts, frames: 5 }
+    let wrote = run_p0_m1_clip(path, none.view_of(), grey.view_of(), job) is .Some(_)
+    assert wrote == (nvenc_fault(opts, 320, 180) is .None)
+    if !wrote { return want.clone() }
+    let probe = std.sys.command("ffprobe")
+    probe.args = [
+        "-v", "error", "-select_streams", "v:0", "-count_frames",
+        "-show_entries", "stream=codec_name,profile,pix_fmt,nb_read_frames", "-of", "csv=p=0", path,
+    ]
+    std.sys.Process.run_status(probe)?.stdout.trim()
+}
+
+test "bloodshot.encode: 8-bit NVENC movies carry the codec, profile and frames they were asked for" {
+    if std.os.target_os() == 1u8 { return }
+    provide { std.sys.SystemFs, std.sys.SystemProcess, Host } {
+        for (format, want) in [(Format.Mp4H264, "h264,High,yuv420p,5"), (Format.Mp4Hevc, "hevc,Main,yuv420p,5")] {
+            assert nvenc_movie(format, want)? == want
+        }
+    }
+}
+
+test "bloodshot.encode: 10-bit NVENC movies carry the codec, profile and frames they were asked for" {
+    if std.os.target_os() == 1u8 { return }
+    provide { std.sys.SystemFs, std.sys.SystemProcess, Host } {
+        for (format, want) in [(Format.Mp4Hevc10, "hevc,Main 10,yuv420p10le,5"), (Format.Mp4Av1, "av1,Main,yuv420p10le,5")] {
+            assert nvenc_movie(format, want)? == want
+        }
     }
 }

@@ -1,0 +1,110 @@
+/// NVENC through FFmpeg: which formats it writes, the arguments it takes, and whether it works here.
+///
+/// The driver, the FFmpeg build, the GPU generation and the frame size each rule NVENC out on some
+/// machines, so only an encode can tell. `nvenc_fault` runs one per encoder and size, and the
+/// native host remembers the answer for the life of the process.
+namespace bloodshot
+
+priv const NVENC_WORKS: u64 = 1u64
+priv const NVENC_FAILED: u64 = 2u64
+priv const NVENC_PROBE_NS: u64 = 20_000_000_000u64
+
+priv fn nvenc_codec(format: Format) -> Option<str> {
+    match format {
+        Format.Mp4H264 => .Some("h264_nvenc")
+        Format.Mp4Hevc | Format.Mp4Hevc10 => .Some("hevc_nvenc")
+        Format.Mp4Av1 => .Some("av1_nvenc")
+        _ => .None
+    }
+}
+
+/// NVENC's 10-bit formats read RGB48 from the float canvas, so their extra bits are the picture's own.
+priv fn nvenc_wide(opts: RenderOptions) -> bool {
+    opts.backend is Backend.Nvenc && (opts.format is Format.Mp4Hevc10 | Format.Mp4Av1)
+}
+
+/// The encoder, speed and rate arguments. The probe and the render share them.
+priv fn push_nvenc_args(mut args: Vec<str>, opts: RenderOptions) {
+    args.push("-c:v"); args.push(nvenc_codec(opts.format) ?? "h264_nvenc")
+    args.push("-preset"); args.push(if opts.draft { "p1" } else { "p5" })
+    if opts.format is Format.Mp4H264 { args.push("-profile:v"); args.push("high") }
+    if opts.format is Format.Mp4Hevc10 { args.push("-profile:v"); args.push("main10") }
+    if opts.video_bitrate_kbps > 0u32 {
+        args.push("-b:v"); args.push("${opts.video_bitrate_kbps}k")
+    } else {
+        args.push("-cq"); args.push("${opts.crf}")
+        args.push("-b:v"); args.push("0")
+    }
+}
+
+/// Reads the remembered answer for `verdict` 0, otherwise stores it.
+priv fn nvenc_memo(format: Format, width: u64, height: u64, verdict: u64) -> u64 needs { Host } {
+    if std.os.target_os() == 1u8 { return NVENC_FAILED }
+    let kind: u64 = match format {
+        Format.Mp4H264 => 1
+        Format.Mp4Hevc => 2
+        Format.Mp4Hevc10 => 3
+        _ => 4
+    }
+    Host.nvenc_memo((height << 19) | (width << 3) | kind, verdict)
+}
+
+/// Why NVENC cannot write `opts.format` at this size on this machine, or `.None` when it can.
+priv fn nvenc_fault(opts: RenderOptions, width: u64, height: u64) -> Option<str> needs { std.sys.Process, Host } {
+    let .Some(codec) = nvenc_codec(opts.format) else { return .Some("NVENC does not write this format") }
+    let known = nvenc_memo(opts.format, width, height, 0u64)
+    if known == NVENC_WORKS { return .None }
+    if known == NVENC_FAILED { return .Some("$codec has already failed") }
+    let pix = if opts.format is Format.Mp4Hevc10 | Format.Mp4Av1 { "p010le" } else { "nv12" }
+    let cmd = std.sys.command("ffmpeg")
+    let args: Vec<str> = [
+        "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", "color=size=${width}x$height",
+        "-frames:v", "1", "-vf", "format=$pix",
+    ]
+    push_nvenc_args(mut args, opts)
+    args.push("-f"); args.push("null"); args.push("-")
+    cmd.args = args
+    cmd.timeout_ns = NVENC_PROBE_NS
+    let fault: Option<str> = try {
+        let ran = std.sys.Process.run_status(cmd)?
+        if ran.status is std.sys.Exit.Code { code: 0u8 } { .None } else { .Some(first_line(ran.stderr)) }
+    } catch {
+        std.sys.IoError { .. } => .Some("ffmpeg did not finish a test frame")
+    }
+    let _ = nvenc_memo(opts.format, width, height, if fault is .None { NVENC_WORKS } else { NVENC_FAILED })
+    fault
+}
+
+priv fn first_line(text: str) -> str {
+    let s = text.trim()
+    s[0..s.find_byte_in(0, s.len(), '\n')].clone()
+}
+
+/// `options` with the encoder decided. Off macOS, `Backend.Auto` becomes NVENC for opaque 8-bit
+/// H.264 and HEVC when it works here, and otherwise keeps its software path. Only SVT-AV1
+/// synthesizes film grain, so asking for grain overrides an explicit `Backend.Nvenc`.
+priv fn resolve_backend(options: RenderOptions, spec: CanvasSpec) -> RenderOptions needs { std.sys.Process, Host } {
+    if options.backend is Backend.Nvenc && options.format is Format.Mp4Av1 && options.film_grain > 0u8 {
+        return RenderOptions { backend: Backend.Ffmpeg, ..options }
+    }
+    let quality = options.crf > 0u8 || options.video_bitrate_kbps > 0u32
+    if std.os.target_os() != 1u8 && options.backend is Backend.Auto && quality
+        && !options.transparent && !options.print_roll && !options.piece
+        && (options.format is Format.Mp4H264 | Format.Mp4Hevc)
+        && nvenc_fault(options, spec.width_px.to_u64(), spec.height_px.to_u64()) is .None {
+        return RenderOptions { backend: Backend.Nvenc, ..options }
+    }
+    options
+}
+
+/// True when `e` is NVENC giving out under `Backend.Auto`, as when another program holds its last
+/// session. The size is then marked as failed, so rendering again with the same `options` takes
+/// the software path. Draft and target bitrate have no software equivalent and stay failed.
+priv fn nvenc_gave_out(options: RenderOptions, spec: CanvasSpec, e: Error) -> bool needs { std.sys.Stdio, Host } {
+    let .Some(codec) = nvenc_codec(options.format) else { return false }
+    let named = e.detail.contains("[$codec @") || e.detail.contains("enc:$codec @") || e.detail.contains("'$codec'")
+    if !named || !(options.backend is Backend.Auto) || options.draft || options.video_bitrate_kbps > 0u32 { return false }
+    let _ = nvenc_memo(options.format, spec.width_px.to_u64(), spec.height_px.to_u64(), NVENC_FAILED)
+    std.sys.Stdio.eprintln("render: $codec failed, starting over in software (${first_line(e.detail)})")
+    true
+}

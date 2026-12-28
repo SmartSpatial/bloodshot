@@ -2,6 +2,7 @@
 // frames.
 #define _GNU_SOURCE
 #include "../mac/err_shared.h"
+#include <stdatomic.h>
 #include "trace/world.h"
 void bloodshot_av_set_audio_duration(uint64_t, uint64_t) {}
 uint64_t bloodshot_av_commit_captured(uint64_t) { return 0; }
@@ -29,6 +30,21 @@ uint64_t bloodshot_av_open_ex(
 uint64_t bloodshot_av_write_frame(uint64_t, const uint8_t *, uint64_t) { return 0; }
 uint64_t bloodshot_av_finish(uint64_t) { return 0; }
 uint64_t bloodshot_av_abort(uint64_t) { return 0; }
+// Remembers one NVENC test encode per encoder and frame size, for this process.
+// `verdict` 0 reads the answer for `key`, or 0 when there is none yet.
+uint64_t bloodshot_nvenc_memo(uint64_t key, uint64_t verdict) {
+  static _Atomic uint64_t seen[16];
+  const uint64_t entry = key << 2 | verdict;
+  for (int i = 0; i < 16; ++i) {
+    uint64_t at = atomic_load(&seen[i]);
+    if (!at && (!verdict || atomic_compare_exchange_strong(&seen[i], &at, entry)))
+      return verdict;
+    if (at >> 2 != key) continue;
+    if (verdict) atomic_store(&seen[i], entry);
+    return verdict ? verdict : at & 3;
+  }
+  return verdict;
+}
 uint64_t bloodshot_canvas_background(
     const void *, uint64_t, const void *, uint64_t, const void *, uint64_t,
     const float *, uint64_t, const void *, uint64_t, const uint64_t *, uint64_t,

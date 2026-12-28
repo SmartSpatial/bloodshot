@@ -28,9 +28,9 @@ pub enum Format {
     Mp4H264
     /// H.265 / HEVC hvc1: 10-bit from a Metal project frame through `AvFoundation`, else yuv420p.
     Mp4Hevc
-    /// 10-bit HEVC (libx265 yuv420p10le, hvc1) for banding-free gradients.
+    /// 10-bit HEVC (libx265 yuv420p10le or explicit NVENC Main10, hvc1) for banding-free gradients.
     Mp4Hevc10
-    /// 10-bit AV1 (libsvtav1 yuv420p10le) with optional film grain synthesis.
+    /// 10-bit AV1 (libsvtav1 yuv420p10le or explicit NVENC); film grain synthesis is SVT-AV1 only.
     Mp4Av1
     /// 10-bit Apple ProRes 4444 MOV (supports alpha channel).
     MovProRes4444
@@ -47,15 +47,16 @@ pub enum Format {
 /// Output encoder backend selection.
 @derive(Copy, Eq, Show)
 pub enum Backend {
-    /// AvFoundation on macOS Aqua sessions for MP4/MOV (0-dep hardware Media Engine), else Ffmpeg.
+    /// AvFoundation on macOS Aqua sessions for MP4/MOV (0-dep hardware Media Engine). Elsewhere NVENC
+    /// for opaque 8-bit H.264 and HEVC when a test encode works, else Ffmpeg.
     Auto
-    /// Raw BGRA or RGB48LE on the `ffmpeg` stdin pipe via `std.sys.PipeChild`.
+    /// Software encoding: raw BGRA or RGB48LE on the `ffmpeg` stdin pipe via `std.sys.PipeChild`.
     Ffmpeg
     /// macOS native VideoToolbox `AVAssetWriter`.
     AvFoundation
     /// Linux hardware encoding via the ffmpeg pipe.
     Vaapi
-    /// Linux and Windows hardware encoding via FFmpeg, selected explicitly.
+    /// NVIDIA hardware encoding via FFmpeg on Linux and Windows: H.264, HEVC, HEVC Main10 and AV1.
     Nvenc
     /// Windows Media Foundation encoding via FFmpeg, selected explicitly.
     MediaFoundation
@@ -196,6 +197,8 @@ pub struct Encoder {
     priv raw_yuv: bool = false
     /// The pixel layout `frame_hashes` cover.
     priv pixels: str = "bgra8"
+    /// The encoder that was chosen, by FFmpeg's name.
+    priv codec: str = "avfoundation"
     priv temp_audio_path: str
     pub output_path: str
     pub temp_path: str
@@ -229,9 +232,9 @@ priv fn hardware_backend_error(reason: str, target_os: u8) -> str {
     if target_os == 1u8 {
         "$reason requires VideoToolbox; FFmpeg and automatic fallback are unsupported"
     } else if target_os == 2u8 {
-        "$reason requires an explicit nvenc or mf backend on Windows; software FFmpeg and automatic fallback are unsupported"
+        "$reason requires a working nvenc or mf backend on Windows; software FFmpeg is unsupported"
     } else {
-        "$reason requires an explicit vaapi or nvenc backend on Linux; software FFmpeg and automatic fallback are unsupported"
+        "$reason requires a working vaapi or nvenc backend on Linux; software FFmpeg is unsupported"
     }
 }
 
@@ -248,6 +251,7 @@ priv fn pick_use_av(opts: RenderOptions) -> bool {
 /// Opens a linear streaming encoder writing to a temporary sibling file and atomically renaming
 /// to `path` on `Encoder.close`. Under `Backend.Auto`, headless non-Aqua sessions and non-WAV
 /// audio fall back to `Backend.Ffmpeg` unless draft or a target bitrate requires hardware.
+/// Off macOS, `Backend.Auto` takes NVENC when a test encode works, else `Backend.Ffmpeg`.
 pub fn Encoder.open(
     path: str,
     spec: CanvasSpec,
@@ -261,19 +265,20 @@ priv fn encoder_open_for(
     path: str,
     spec: CanvasSpec,
     audio: [AudioClip],
-    options: RenderOptions,
+    requested: RenderOptions,
     allow_gpu_yuv: bool,
 ) -> Encoder needs { std.sys.Fs, std.sys.Process, Host } fails { Error } {
     if path.len == 0 {
         fail err(ErrorKind.Encode, "empty output path")
     }
+    let options = resolve_backend(requested, spec)
     if options.format is Format.MovLosslessRgb16 && !wide_capture(options.format) {
         fail err(ErrorKind.Encode, "RGB16 capture requires Metal")
     }
 
     if options.backend is Backend.Nvenc &&
-        ((std.os.target_os() != 0u8 && std.os.target_os() != 2u8) || options.transparent || !(options.format is Format.Mp4H264 | Format.Mp4Hevc)) {
-        fail err(ErrorKind.Encode, "nvenc requires opaque H.264 or HEVC on Linux or Windows")
+        ((std.os.target_os() != 0u8 && std.os.target_os() != 2u8) || options.transparent || nvenc_codec(options.format) is .None) {
+        fail err(ErrorKind.Encode, "nvenc requires opaque H.264, HEVC or AV1 on Linux or Windows")
     }
     if options.backend is Backend.MediaFoundation &&
         (std.os.target_os() != 2u8 || options.transparent || !(options.format is Format.Mp4H264 | Format.Mp4Hevc)) {
@@ -293,6 +298,12 @@ priv fn encoder_open_for(
     }
     if options.piece && (audio.len > 0 || !(options.backend is Backend.AvFoundation) || !(options.format is Format.Mp4H264 | Format.Mp4Hevc)) {
         fail err(ErrorKind.Encode, "a piece requires silent H.264 or HEVC through AvFoundation")
+    }
+    if options.backend is Backend.Nvenc {
+        let (w, h) = (spec.width_px.to_u64(), spec.height_px.to_u64())
+        if nvenc_fault(options, w, h) is .Some(why) {
+            fail err(ErrorKind.Encode, "nvenc cannot encode ${w}x$h here: $why")
+        }
     }
     let tmp = temp_path_for(path, options.format)
     let use_av = !options.print_roll && pick_use_av(options)
@@ -388,6 +399,7 @@ priv fn encoder_open_for(
         raw_yuv = h != 0
     }
     let cmd = build_ffmpeg_cmd_for(tmp, spec, audio, options, raw_yuv)
+    let codec = for i in 0..cmd.args.len() { if cmd.args[i] == "-c:v" { break cmd.args[i + 1].clone() } } else { "gif" }
     let child = try { std.sys.spawn_stdin(cmd)? } catch {
         std.sys.IoError { .. } => {
             if h != 0 { let _ = Host.av_abort(h) }
@@ -401,10 +413,12 @@ priv fn encoder_open_for(
         av_handle: h
         raw_buf: Vec.filled(raw_len, 0u8)
         raw_yuv
+        pixels: if nvenc_wide(options) { "rgb48le" } else { "bgra8" }
+        codec
         temp_audio_path: ""
         output_path: path.clone()
         temp_path: tmp
-        frame_bytes: spec.frame_bytes()
+        frame_bytes: if nvenc_wide(options) { spec.frame_bytes() / 4 * 6 } else { spec.frame_bytes() }
         frames_written: 0
     }
 }
@@ -443,10 +457,10 @@ pub fn Encoder.repeat_last(mut enc: Encoder) needs { std.sys.Process, Host } fai
     enc.frames_written += 1
 }
 
-/// Streams one tightly-packed `BGRA8` frame into the open encoder.
+/// Streams one tightly-packed `BGRA8` frame into the open encoder (`RGB48LE` for 10-bit NVENC).
 pub fn Encoder.write_frame(mut enc: Encoder, bgra: [u8]) needs { std.sys.Process, Host } fails { Error } {
     if bgra.len < enc.frame_bytes {
-        fail err(ErrorKind.Encode, "BGRA frame buffer too small")
+        fail err(ErrorKind.Encode, "${enc.pixels} frame buffer too small")
     }
     enc.write_input(bgra,false)?
 }
@@ -509,7 +523,7 @@ priv fn Encoder.write_input(mut enc: Encoder, bgra: [u8], reuse: bool) needs { s
 /// Consumes `enc`, finalizes encoding, verifies clean exit, and atomically renames `temp_path -> output_path`.
 pub fn Encoder.close(move enc: Encoder) needs { std.sys.Fs, std.sys.Process, Host } fails { Error } {
     if enc.raw_buf.len() > 0 { let _ = Host.av_finish(enc.av_handle) }
-    let Encoder { guard, sink, pixels: _, temp_audio_path, output_path, temp_path, frame_bytes: _, frames_written: _ } = move enc
+    let Encoder { guard, sink, pixels: _, codec: _, temp_audio_path, output_path, temp_path, frame_bytes: _, frames_written: _ } = move enc
     EncoderGuard.close(move guard)
     match move sink {
         EncoderSink.AvWriter { handle } => {
@@ -550,7 +564,7 @@ pub fn Encoder.close(move enc: Encoder) needs { std.sys.Fs, std.sys.Process, Hos
 /// Consumes `enc`, cancels/kills the underlying encoder (`kill_tree`), and unlinks any partial output.
 pub fn Encoder.abort(move enc: Encoder) needs { std.sys.Fs, std.sys.Process, Host } {
     if enc.raw_buf.len() > 0 { let _ = Host.av_abort(enc.av_handle) }
-    let Encoder { guard, sink, pixels: _, temp_audio_path, output_path: _, temp_path, frame_bytes: _, frames_written: _ } = move enc
+    let Encoder { guard, sink, pixels: _, codec: _, temp_audio_path, output_path: _, temp_path, frame_bytes: _, frames_written: _ } = move enc
     EncoderGuard.close(move guard)
     match move sink {
         EncoderSink.AvWriter { handle } => { let _ = Host.av_abort(handle) }

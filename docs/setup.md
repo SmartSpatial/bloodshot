@@ -95,8 +95,16 @@ blood run tools/linux_proof.blood
 * VAAPI uses `/dev/dri/renderD128` through FFmpeg (AMD/Intel); `--backend nvenc`
   (and project codecs `h264_nvenc` / `hevc_nvenc`) uses NVIDIA NVENC through
   FFmpeg when a compatible NVIDIA driver and NVENC-enabled FFmpeg are present.
-  Omit the hardware flags for software encoding. The final frame crosses CPU
-  memory on both paths.
+  The final frame crosses CPU memory on both paths.
+* `--backend auto`, the default, encodes opaque 8-bit H.264 and HEVC with NVENC
+  when a one-frame test encode at the film's size works, and in software
+  otherwise. If NVENC fails during the render, it starts over in software.
+  `--backend ffmpeg` always encodes in software. The `render: starting` line names
+  the encoder. Project `--draft` and delivery renders pick `hevc_nvenc` over
+  `hevc_vaapi` by the same test.
+* `--backend nvenc` also writes 10-bit HEVC and AV1 (`out.10bit.mp4`,
+  `out.av1.mp4`) from the float canvas. The software 10-bit encoders are still fed
+  8-bit frames here. `--film-grain` keeps AV1 on SVT-AV1.
 * The Vulkan canvas draws text, images, video, triangles, particles and puppet
   meshes, transforms and blends layers, and applies a lens and a linear-light
   shutter. Some effects and grades still use CPU passes. The custom stamp path
@@ -196,12 +204,13 @@ source target/win/env.sh
   `BLOODSHOT_TRACE=auto` (and fail with an error under `BLOODSHOT_TRACE=wgpu`).
   Set `BLOODSHOT_GPU_INFO=1` (any set value) to log the selected
   adapter and GPU diagnostics to stderr.
-- **Video encoding.** `--backend ffmpeg` uses software encoding (`libx264` /
-  `libx265`, requires the `gpl` FFmpeg build); `--backend nvenc` and
-  `--backend mf` select FFmpeg's NVIDIA or Media Foundation encoders
-  explicitly. They require a compatible driver and an FFmpeg build that exposes
-  the selected encoder. The project equivalents are `h264_nvenc`, `hevc_nvenc`,
-  `h264_mf` and `hevc_mf`.
+- **Video encoding.** `--backend auto` encodes opaque 8-bit H.264 and HEVC with
+  NVENC when a test encode works, else in software. `--backend ffmpeg` uses
+  software encoding (`libx264` / `libx265`, requires the `gpl` FFmpeg build);
+  `--backend nvenc` (also 10-bit HEVC and AV1) and `--backend mf` select
+  FFmpeg's NVIDIA or Media Foundation encoders explicitly. They require a
+  compatible driver and an FFmpeg build that exposes the selected encoder. The
+  project equivalents are `h264_nvenc`, `hevc_nvenc`, `h264_mf` and `hevc_mf`.
 - **Linear EXR.** Use `--engine linear --codec exr` for signed scene-linear
   sequences. This is the CPU reference path shared with Linux. The proof checks
   ZIP/HALF under a Unicode path, shuffled resident seeks, byte-exact

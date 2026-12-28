@@ -60,6 +60,9 @@ pub extern service Host {
     fn av_finish(handle: u64) -> u64 = "bloodshot_av_finish"
     fn av_abort(handle: u64) -> u64 = "bloodshot_av_abort"
     fn av_last_error(mut out: [u8]) -> u64 = "bloodshot_av_last_error"
+    /// The remembered NVENC test encode for `key`: `verdict` 0 reads it, 1 (works) or 2 (failed) stores it.
+    @target(os: "linux", os: "windows")
+    fn nvenc_memo(key: u64, verdict: u64) -> u64 = "bloodshot_nvenc_memo"
     fn image_open(path: [u8], mut meta: [u64]) -> u64 = "bloodshot_image_open_slice"
     fn image_copy(handle: u64, mut out: [u8]) -> u64 = "bloodshot_image_copy_slice"
     fn image_close(handle: u64) = "bloodshot_image_close"
@@ -306,6 +309,9 @@ pub extern service Host {
         width: u32,
         height: u32,
     ) -> u64 = "bloodshot_canvas_read_rgba16"
+    /// The same frame for an encoder: opaque sRGB RGB48LE over black, `width * height * 6` bytes.
+    @target(os: "linux", os: "windows")
+    fn canvas_read_rgb48(mut out: [u8], width: u32, height: u32) -> u64 = "bloodshot_canvas_read_rgb48"
     fn canvas_read_preview(
         mut out: [u8],
         width: u32,

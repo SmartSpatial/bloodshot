@@ -5,6 +5,7 @@
 #include "../gpu/color_transfer_abi.h"
 #include "../mac/err_shared.h"
 #include "compute.h"
+#include "rows.h"
 #include <math.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -351,8 +352,10 @@ static inline void bs_encode_rgba16_linear(uint8_t *dst, float r, float g,
   bs_store_u16_le(dst + 6, a16);
 }
 
+// `rgb48` packs opaque RGB48LE for an encoder instead: associated colour over
+// black, as the BGRA8 readback has it, with no alpha to divide by or to send.
 typedef struct {
-  bool ready, deep, film, grade;
+  bool ready, deep, film, grade, rgb48;
   uint32_t fw, fh, w, h, seed;
   WGPUInstance instance;
   WGPUDevice device;
@@ -365,8 +368,26 @@ typedef struct {
   size_t err_cap;
 } BsCanvasReadRgba16Spec;
 
+typedef struct {
+  const float *rgba;
+  uint8_t *out;
+  uint32_t w;
+  bool film;
+} BsRgb48Job;
+
+static inline void bs_rgb48_row(void *context, unsigned y) {
+  const BsRgb48Job *j = context;
+  const float *px = j->rgba + (size_t)y * j->w * 4u;
+  uint8_t *dst = j->out + (size_t)y * j->w * 6u;
+  for (uint32_t x = 0; x < j->w; ++x, px += 4, dst += 6)
+    for (int c = 0; c < 3; ++c)
+      bs_store_u16_le(dst + 2 * c,
+                      bs_unit_to_u16(j->film ? px[c] : bs_lin_to_srgb(px[c])));
+}
+
 static inline uint64_t bs_canvas_read_rgba16(const BsCanvasReadRgba16Spec *s) {
-  if (!s->out || !s->w || !s->h || (uint64_t)s->w * s->h > s->n / 8u) {
+  if (!s->out || !s->w || !s->h ||
+      (uint64_t)s->w * s->h > s->n / (s->rgb48 ? 6u : 8u)) {
     bs_err_set(s->err, s->err_cap, "GPU canvas output RGBA16 slice too small");
     return 0;
   }
@@ -429,7 +450,7 @@ static inline uint64_t bs_canvas_read_rgba16(const BsCanvasReadRgba16Spec *s) {
                              : "float canvas RGBA16 readback failed");
     return 0;
   }
-  if (s->film) {
+  if (s->film && !s->rgb48) {
     // finish_plate stores undithered opaque sRGB floats in sum[i].
     for (uint64_t i = 0; i < pixels; ++i) {
       const float *px = rgba + (size_t)i * 4u;
@@ -442,8 +463,9 @@ static inline uint64_t bs_canvas_read_rgba16(const BsCanvasReadRgba16Spec *s) {
     free(rgba);
     return 1;
   }
-  if (s->grade && !bs_cinema_post_linear(rgba, pixels * 4u, s->w, s->h,
-                                         s->cinema, BS_CINEMA_SLOTS, s->seed)) {
+  if (!s->film && s->grade &&
+      !bs_cinema_post_linear(rgba, pixels * 4u, s->w, s->h, s->cinema,
+                             BS_CINEMA_SLOTS, s->seed)) {
     free(rgba);
     size_t n = s->err_cap > 1 ? (size_t)bloodshot_cinema_last_error(
                                     (uint8_t *)s->err, s->err_cap - 1)
@@ -453,6 +475,11 @@ static inline uint64_t bs_canvas_read_rgba16(const BsCanvasReadRgba16Spec *s) {
     else
       bs_err_set(s->err, s->err_cap, "CinemaGrade float post failed");
     return 0;
+  }
+  if (s->rgb48) {
+    bs_rows(s->h, bs_rgb48_row, &(BsRgb48Job){rgba, s->out, s->w, s->film});
+    free(rgba);
+    return 1;
   }
   for (uint64_t i = 0; i < pixels; ++i) {
     const float *px = rgba + (size_t)i * 4u;

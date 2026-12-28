@@ -345,6 +345,13 @@ priv fn canvas_read_into(spec: CanvasSpec, mut dst: [u8]) needs { Host } fails {
     }
 }
 
+/// Reads the float canvas the GPU just finished into the tight RGB48LE `dst`. Linux and Windows only.
+priv fn canvas_read_rgb48_into(spec: CanvasSpec, mut dst: [u8]) needs { Host } fails { Error } {
+    if Host.canvas_read_rgb48(mut dst, spec.width_px.to_u64().to_u32(), spec.height_px.to_u64().to_u32()) == 0 {
+        fail err(ErrorKind.Host, host_err_text(HostErrorChannel.Canvas, "GPU canvas RGB48 readback failed"))
+    }
+}
+
 /// Captures the frame `eval_scene_frame_into` just evaluated as tight BGRA8 into `dst`, finished:
 /// every Metal post-pass (`ShaderStamp`, `LayerComp`, `MacroLens`) plus the frame's film grade
 /// (`Stage.set_cinema_grade`) on the GPU canvas. Stills, crops, strips, beats and the preview

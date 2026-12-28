@@ -94,7 +94,7 @@ check_objc() {
   find "$ROOT/src" -type f -name '*.blood' -print0 | LC_ALL=C sort -z | xargs -0 env LC_ALL=C awk '
     FNR == 1 { prev = "" }
     {
-      if (index($0, "bloodshot_") > 0 && prev !~ /@target\(os[[:space:]]*[:=][[:space:]]*"(windows|linux)"\)/) {
+      if (index($0, "bloodshot_") > 0 && prev !~ /@target\((os[[:space:]]*[:=][[:space:]]*"(windows|linux)"(, )?)+\)/) {
         line = $0
         while (match(line, /"bloodshot_[A-Za-z0-9_]+"/)) {
           print substr(line, RSTART + 1, RLENGTH - 2)
