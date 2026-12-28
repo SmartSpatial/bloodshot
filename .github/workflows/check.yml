@@ -337,7 +337,7 @@ jobs:
   macos-objc-syntax:
     name: macOS Obj-C syntax
     needs: changes
-    if: needs.changes.outputs.mac == 'true'
+    if: github.repository_owner == 'anomalyco' && needs.changes.outputs.mac == 'true'
     runs-on: blacksmith-6vcpu-macos-15
     timeout-minutes: 15
     steps:
