@@ -410,6 +410,15 @@ const void *bs_map(Compute *g,WGPUCommandEncoder enc,Storage from,Storage stagin
   wgpuCommandEncoderCopyBufferToBuffer(enc,from.handle,0,staging.handle,0,n);
   return map(g,enc,staging,n);
 }
+// Fill in place, on any threads, instead of through wgpuQueueWriteBuffer's serial
+// copy. Unmap before submitting the copy out of it.
+void *bs_map_write(Compute *g,Storage *staging,size_t n) {
+  if (!bs_reserve(g,staging,n,WGPUBufferUsage_MapWrite|WGPUBufferUsage_CopySrc) ||
+      !settle(g,staging->handle,WGPUMapMode_Write,n)) return NULL;
+  void *p=wgpuBufferGetMappedRange(staging->handle,0,n);
+  if (!p) wgpuBufferUnmap(staging->handle);
+  return p;
+}
 void bs_unmap(Storage staging) { wgpuBufferUnmap(staging.handle); }
 bool bs_read_rect(Compute *g,WGPUCommandEncoder enc,Storage from,Storage staging,void *result,
                   size_t row_bytes,size_t x_off,size_t y_off,size_t copy_bytes,unsigned rows) {

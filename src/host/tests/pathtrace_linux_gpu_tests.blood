@@ -1,8 +1,9 @@
-/// Hardware ray queries against the shader's own traversal (BLOODSHOT_RAY_QUERY=0)
-/// on Linux and Windows, in one exposure that needs both: still draws, two kinds of
-/// moving draw, refraction and hidden lights. Both children share their sample
-/// streams, so the two images must agree and not merely converge.
-/// Without ray query support both children take the same path.
+/// The two halves of the Linux and Windows path tracer that run on GPU hardware or on
+/// something slower, each against its own off switch: ray queries against the
+/// shader's traversal (BLOODSHOT_RAY_QUERY=0), and the GPU denoiser against the
+/// CPU filter (BLOODSHOT_GPU_DENOISE=0). Both children of a pair share their
+/// sample streams, so the two images must agree and not merely converge.
+/// Without the hardware both children take the same path.
 namespace bloodshot
 
 priv const LINUX_QUERY_SIZE: u32 = 64u32
@@ -34,13 +35,68 @@ priv fn linux_query_scene() -> (Geometry3D, Scene3D) {
     (move g, move s)
 }
 
+/// Every branch of the filter: matte, glossy and metal lobes, glass, sky, and
+/// silhouettes in motion and defocus.
+priv fn linux_denoise_scene(q: Trace3D) -> (Geometry3D, Scene3D) {
+    let g = Geometry3D {}
+    let panel = g.add(Mesh3D.panel())
+    let ball = g.add(Mesh3D.sphere(0.5, 3))
+    let s = Scene3D {}
+    let cam = Camera3D {
+        eye: v3(0.0, 1.0, 5.0), target: v3(0.0, 0.6, 0.0), focus_distance: 4.4, fov_y_deg: 38.0, lens_radius: 0.05
+    }
+    s.begin_shutter(cam, cam, q)
+    s.instance(panel, Transform3D {}.pitch(-std.f32.PI * 0.5).scaled(12.0, 6.0, 1.0),
+        Material3D { albedo: v3(0.6, 0.4, 0.2), roughness: 0.25 })
+    s.instance(ball, Transform3D.at(v3(-1.2, 0.5, 0.3)),
+        Material3D { albedo: v3(0.9, 0.6, 0.3), metallic: 1.0, roughness: 0.3 })
+    s.instance(ball, Transform3D.at(v3(0.0, 0.5, 0.8)),
+        Material3D { ior: 1.5, sigma_a: v3(0.1, 0.3, 0.6) })
+    s.instance(ball, Transform3D.at(v3(0.3, 0.7, -1.6)), Material3D { albedo: v3(0.1, 0.3, 0.7), roughness: 0.9 })
+    s.moving_instance(ball, Transform3D.at(v3(1.2, 0.5, 0.0)), Transform3D.at(v3(1.5, 0.7, 0.0)),
+        Material3D { albedo: v3(0.8, 0.2, 0.15), roughness: 0.5 })
+    s.studio_light(panel, v3(-1.0, 3.5, 1.5), v3(1.0, 0.0, 0.0), v3(0.0, 0.5, 1.0), v3(18.0, 17.0, 15.0))
+    (move g, move s)
+}
+
+/// Rows `from` to `to` of a plate, as little-endian floats.
+priv fn linux_gpu_push(mut out: Vec<u8>, px: Vec<f32>, width: u32, from: u32, to: u32) {
+    for i in (from * width * 4u32).to_u64()..(to * width * 4u32).to_u64() {
+        let bits = px[i].to_bits()
+        for k in 0..4u32 { out.push(((bits >> (k * 8u32)) & 0xffu32).to_u8()) }
+    }
+}
+
 priv fn linux_query_render(g: Geometry3D, s: Scene3D, path: str)
     needs { Host, std.sys.Fs } fails { Error, std.sys.IoError } {
     let px = trace_size(g, s, LINUX_QUERY_SIZE, LINUX_QUERY_SIZE)?
     let out: Vec<u8> = []
-    for v in px {
-        for k in 0..4u32 { out.push(((v.to_bits() >> (k * 8u32)) & 0xffu32).to_u8()) }
+    linux_gpu_push(mut out, px, LINUX_QUERY_SIZE, 0u32, LINUX_QUERY_SIZE)
+    std.sys.Fs.write(path, out)?
+}
+
+priv fn linux_denoise_render(path: str) needs { Host, std.sys.Fs } fails { Error, std.sys.IoError } {
+    let env = v3(0.25, 0.35, 0.5)
+    let out: Vec<u8> = []
+    // Silhouettes, and wide steps on glass, count only with a coverage filter.
+    for coverage in [0.62f32, 0.0] {
+        let (g, s) = linux_denoise_scene(Trace3D {
+            sample_key: .Some(7u64), spp: 8u32, bounces: 4u32, denoise_passes: 3u32, coverage_filter: coverage
+            environment: env
+        })
+        linux_gpu_push(mut out, trace_size(g, s, 96u32, 96u32)?, 96u32, 0u32, 96u32)
     }
+    let (gt, st) = linux_denoise_scene(Trace3D {
+        temporal: .Some(Temporal3D { frame: 0u64, history: 2u32, spatial_passes: 4u32 }), spp: 8u32, bounces: 4u32
+        environment: env
+    })
+    linux_gpu_push(mut out, trace_size(gt, st, 96u32, 96u32)?, 96u32, 0u32, 96u32)
+    // Too large for one upload: keep the rows on both sides of the seam, at
+    // 2,097,152 pixels a strip less the 14 rows that three passes read ahead.
+    let (gs, ss) = linux_denoise_scene(Trace3D {
+        sample_key: .Some(7u64), spp: 1u32, bounces: 2u32, denoise_passes: 3u32, coverage_filter: 0.62, environment: env
+    })
+    linux_gpu_push(mut out, trace_size(gs, ss, 2048u32, 1100u32)?, 2048u32, 998u32, 1022u32)
     std.sys.Fs.write(path, out)?
 }
 
@@ -60,7 +116,8 @@ priv fn linux_gpu_spawn(name: str, value: str, path: str) -> str
     let set: Vec<(str, str)> = [("BLOODSHOT_GPU_INFO", "1"), ("BLOODSHOT_LINUX_GPU_OUT", path.clone())]
     if name.len() > 0 { set.push((name.clone(), value.clone())) }
     let out = reexec_self_with_env(
-        ["BLOODSHOT_TRACE", "BLOODSHOT_SPP", "BLOODSHOT_BOUNCES", "BLOODSHOT_RAY_QUERY"], set.view_of(),
+        ["BLOODSHOT_TRACE", "BLOODSHOT_SPP", "BLOODSHOT_BOUNCES", "BLOODSHOT_RAY_QUERY", "BLOODSHOT_GPU_DENOISE"],
+        set.view_of(),
     )?
     if !(out.status is std.sys.Exit.Code { code: 0u8 }) {
         fail err(ErrorKind.Host, "GPU trace child failed: ${out.stdout} ${out.stderr}")
@@ -264,5 +321,43 @@ test "bloodshot.gpu: Linux hardware ray queries keep two shader variants within 
         std.sys.Stdio.eprintln("shader variants: relative light gap=$light variance gap=$noise")
         // RTX PRO 6000, driver 580.126: 1.9e-7 and 2.1e-8.
         assert light < 0.000001 && noise < 0.0000001
+    }
+}
+
+test "bloodshot.gpu: Linux GPU denoiser matches the CPU filter on every surface, with history and across strips" {
+    if std.os.target_os() == 1u8 { return }
+    provide { Host, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemStdio } {
+        let role = std.sys.Env.var("BLOODSHOT_LINUX_GPU_OUT") ?? ""
+        if role.len() > 0 {
+            linux_denoise_render(role)?
+            return
+        }
+        std.sys.Fs.make_dir_all("target") ?? ()
+        let gpu_log = linux_gpu_spawn("BLOODSHOT_GPU_DENOISE", "1", "target/linux_denoise_gpu.bin")?
+        let cpu_log = linux_gpu_spawn("BLOODSHOT_GPU_DENOISE", "0", "target/linux_denoise_cpu.bin")?
+        assert !cpu_log.contains("denoiser on the GPU")
+        assert !gpu_log.contains("GPU denoiser off")
+        // Integrated GPUs (type 2) leave the filter to the CPU.
+        if gpu_log.contains("trace: wgpu") && !gpu_log.contains(", type=2") {
+            assert gpu_log.contains("denoiser on the GPU, 3 passes, 1 strips")
+            assert gpu_log.contains("denoiser on the GPU, 4 passes, 1 strips")
+            assert gpu_log.contains("denoiser on the GPU, 3 passes, 2 strips")
+        }
+        let a = linux_gpu_read("target/linux_denoise_gpu.bin")?
+        let b = linux_gpu_read("target/linux_denoise_cpu.bin")?
+        assert a.len() == 4 * (3 * 96 * 96 + 24 * 2048) && b.len() == a.len()
+        let sum = 0.0f64
+        let gap = 0.0f64
+        let worst = 0.0f32
+        for i in 0..a.len() {
+            sum += b[i].to_f64()
+            gap += (a[i] - b[i]).abs().to_f64()
+            worst = std.num.max<f32>(worst, (a[i] - b[i]).abs() / (b[i].abs() + 0.05))
+        }
+        std.sys.Stdio.eprintln("denoiser: relative gap=${gap / sum} worst=$worst")
+        assert sum / a.len().to_f64() > 0.05
+        // Rounding only: the filter is smooth, so no pixel may stand out.
+        assert gap / sum < 0.000005
+        assert worst < 0.0005
     }
 }
