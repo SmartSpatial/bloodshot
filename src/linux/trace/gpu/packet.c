@@ -86,12 +86,7 @@ const char *pt_layout(const Exposure *e,Layout *p) {
       w->c[BS_CAM_HDRI_SOURCE]!=floorf(w->c[BS_CAM_HDRI_SOURCE]))
     return "Scene3D Environment3D.linear_filter is unsupported on wgpu";
   if (e->groups) return "Scene3D light-group AOVs are unsupported on wgpu";
-  if (e->matte) {
-    // Under auto/unset, fall back to CPU so matte is written instead of skipped;
-    // explicit BLOODSHOT_TRACE=wgpu still renders other AOVs and skips matte.
-    const char *mode=getenv("BLOODSHOT_TRACE");
-    if (!mode || strcmp(mode,"wgpu")) return "Scene3D matte AOV is unsupported on wgpu";
-  }
+  if (e->matte) return "Scene3D matte AOV is unsupported on wgpu";
   for (unsigned j=0;j<w->count;j++)
     if (mat_ext_active(w->objects[j].ext,w->objects[j].mask!=0u))
       return "Scene3D MatExt is unsupported on wgpu";

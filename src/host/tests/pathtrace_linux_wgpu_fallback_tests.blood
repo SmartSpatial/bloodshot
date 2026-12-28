@@ -59,7 +59,7 @@ priv fn fallback_spawn(exe: str, role: str, mode: str) -> str
         "VK_ICD_FILENAMES=/nonexistent-bloodshot-icd.json",
         "BLOODSHOT_WGPU_FB_ROLE=${role}",
     ]
-    if role == "plain_matte" {
+    if role.ends_with("plain_matte") {
         cmd.args.push("BLOODSHOT_AOV_DIR=target/linux_wgpu_fb_matte")
         cmd.args.push("BLOODSHOT_AOV=matte")
     }
@@ -148,6 +148,8 @@ test "bloodshot.gpu: BLOODSHOT_TRACE=auto skips wgpu for MatExt, SphereCloud3D, 
         assert sp_wgpu.contains("trace: failed (Scene3D SphereCloud3D is unsupported on wgpu)")
         let med_wgpu = fallback_spawn(exe, "err:medium", "wgpu")?
         assert med_wgpu.contains("trace: failed (Scene3D Medium3D is unsupported on wgpu)")
+        let matte_wgpu = fallback_spawn(exe, "err:plain_matte", "wgpu")?
+        assert matte_wgpu.contains("trace: failed (Scene3D matte AOV is unsupported on wgpu)")
     }
 }
 
