@@ -36,6 +36,8 @@ for arg in "$@"; do
 done
 [[ -n "$DEST" || -n "${HOME:-}" ]] || die "HOME is unset; pass a PREFIX"
 DEST="${DEST:-$HOME/.local/opt/wgpu-29-rays}"
+# "$DEST.new" must land beside the prefix, not inside it.
+while [[ "$DEST" == ?*/ ]]; do DEST="${DEST%/}"; done
 
 EXE=""
 LIBS=(libwgpu_native.a)
