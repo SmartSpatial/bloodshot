@@ -54,7 +54,7 @@ env:
 
 jobs:
   plan:
-    if: github.ref == 'refs/heads/dev'
+    if: github.repository_owner == 'anomalyco' && github.ref == 'refs/heads/dev'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
