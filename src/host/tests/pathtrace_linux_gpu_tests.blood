@@ -333,7 +333,7 @@ test "bloodshot.gpu: Linux GPU denoiser matches the CPU filter on every surface,
             return
         }
         std.sys.Fs.make_dir_all("target") ?? ()
-        let gpu_log = linux_gpu_spawn("", "", "target/linux_denoise_gpu.bin")?
+        let gpu_log = linux_gpu_spawn("BLOODSHOT_GPU_DENOISE", "1", "target/linux_denoise_gpu.bin")?
         let cpu_log = linux_gpu_spawn("BLOODSHOT_GPU_DENOISE", "0", "target/linux_denoise_cpu.bin")?
         assert !cpu_log.contains("denoiser on the GPU")
         assert !gpu_log.contains("GPU denoiser off")
