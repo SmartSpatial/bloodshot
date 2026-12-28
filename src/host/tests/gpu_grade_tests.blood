@@ -99,7 +99,8 @@ priv fn GradeCase.lit(c: GradeCase, px: [u8]) -> bool {
 
 @derive(Copy)
 priv struct GradeGap {
-    codes: u32 = 0u32
+    /// Red, green, blue and alpha.
+    codes: [u32; 4] = [0u32; 4]
     count: u64 = 0
 }
 
@@ -111,7 +112,9 @@ priv fn GradeCase.gap(c: GradeCase, a: [u8], b: [u8]) -> GradeGap {
         let y = if c.deep { b[2 * i].to_u32() | (b[2 * i + 1].to_u32() << 8) } else { b[i].to_u32() }
         let d = if x > y { x - y } else { y - x }
         if d > 0u32 { worst.count += 1 }
-        if d > worst.codes { worst.codes = d }
+        // 8-bit frames are BGRA, deep ones are RGBA.
+        let channel = if c.deep || i % 2 == 1 { i % 4 } else { 2 - i % 4 }
+        if d > worst.codes[channel] { worst.codes[channel] = d }
     }
     worst
 }
@@ -145,8 +148,8 @@ priv fn GradeCase.looks() -> Vec<(str, bloodshot.gpu.CinemaGrade)> {
     ]
 }
 
-/// Largest gap between the GPU and the CPU over every `stride`-th look after `from`, or `.None` where the CPU
-/// grades anyway.
+/// Largest gap between the GPU and the CPU over every `stride`-th look after `from`,
+/// or `.None` where the CPU grades anyway.
 priv fn grade_gap(w: u32, h: u32, from: u64, stride: u64) -> Option<(u32, u32)>
     needs { Host, ui.WindowHost, GradeTestHost, std.sys.Env, std.sys.Stdio } fails { Error } {
     let shell = ui.Window.open(w.to_f32(), h.to_f32(), "Grade", ui.tokens.Theme.Dark,
@@ -176,9 +179,11 @@ priv fn grade_gap(w: u32, h: u32, from: u64, stride: u64) -> Option<(u32, u32)>
             assert c.lit(std.buf.slice<u8>(first, 0, first.len()))
             let gap = c.gap(std.buf.slice<u8>(first, 0, first.len()), std.buf.slice<u8>(cpu, 0, cpu.len()))
             let bits = if c.deep { 1u64 } else { 0u64 }
-            if gap.codes > worst[bits] { worst[bits] = gap.codes }
+            for k in 0u64..4 {
+                if gap.codes[k] > worst[bits] { worst[bits] = gap.codes[k] }
+            }
             if std.sys.Env.var("BLOODSHOT_GPU_INFO") is .Some(_) {
-                std.sys.Stdio.eprintln("grade ${w}x${h} $name plate=${c.plate} deep=${c.deep}: ${gap.codes} codes at most, ${gap.count} samples differ")
+                std.sys.Stdio.eprintln("grade ${w}x${h} $name plate=${c.plate} deep=${c.deep}: ${gap.codes[0]} ${gap.codes[1]} ${gap.codes[2]} codes at most in R G B, ${gap.count} samples differ")
             }
         }
     }
@@ -189,7 +194,7 @@ test "bloodshot.gpu: every grade on the canvas GPU matches the CPU at an odd siz
     if std.os.target_os() == 1u8 { return }
     provide { Host, ui.WindowHost, GradeTestHost, std.sys.SystemEnv, std.sys.SystemStdio } {
         let .Some((codes, deep)) = grade_gap(321u32, 181u32, 0, 1)? else { return }
-        assert codes <= 1u32 && deep <= 64u32
+        assert codes <= 1u32 && deep <= 32u32
     }
 }
 
@@ -197,7 +202,7 @@ test "bloodshot.gpu: graded 1080p frames on the canvas GPU match the CPU" {
     if std.os.target_os() == 1u8 { return }
     provide { Host, ui.WindowHost, GradeTestHost, std.sys.SystemEnv, std.sys.SystemStdio } {
         let .Some((codes, deep)) = grade_gap(1920u32, 1080u32, 0, 7)? else { return }
-        assert codes <= 1u32 && deep <= 64u32
+        assert codes <= 1u32 && deep <= 32u32
     }
 }
 
@@ -206,6 +211,6 @@ test "bloodshot.gpu: a graded 4K frame on the canvas GPU matches the CPU" {
     provide { Host, ui.WindowHost, GradeTestHost, std.sys.SystemEnv, std.sys.SystemStdio } {
         // every_control asks for every pass.
         let .Some((codes, deep)) = grade_gap(3840u32, 2160u32, 14, 16)? else { return }
-        assert codes <= 1u32 && deep <= 64u32
+        assert codes <= 1u32 && deep <= 32u32
     }
 }
