@@ -67,6 +67,8 @@ priv fn GradeCase.frame(c: GradeCase, mut shell: ui.Window, kernel: u64, referen
     assert Host.canvas_begin(0, 0u32, 1.0, if c.deep { CANVAS_DEEP } else { 0u32 }) == 1
     assert Host.canvas_arm_base(shell.host_handle(), c.w, c.h, 1.0, rects, 2u32,
         CANVAS_TAIL_GRADE, 1u32, blank, c.look.params[0..c.look.count], 77u32) == 1
+    shell.core.fb.clear()
+    clear_png_backing(mut shell, c.w.to_f32(), c.h.to_f32())
     let _ = shell.flush_offscreen(tape.view_of(), ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Open }, false)
     if Host.canvas_finish() == 0 {
         fail err(ErrorKind.Host, host_err_text(HostErrorChannel.Canvas, "graded frame failed"))
@@ -84,6 +86,15 @@ priv fn GradeCase.frame(c: GradeCase, mut shell: ui.Window, kernel: u64, referen
     }
     assert ok == 1
     .Some(move frame)
+}
+
+/// The chart is in the frame, not only the window's dark backing.
+priv fn GradeCase.lit(c: GradeCase, px: [u8]) -> bool {
+    let step = if c.deep { 2u64 } else { 1u64 }
+    for i in 0..px.len() / step {
+        if i % 4 != 3 && px[step * i + step - 1] > 128u8 { return true }
+    }
+    false
 }
 
 @derive(Copy)
@@ -134,9 +145,9 @@ priv fn GradeCase.looks() -> Vec<(str, bloodshot.gpu.CinemaGrade)> {
     ]
 }
 
-/// Largest gap between the GPU and the CPU over every `stride`-th look, or `.None` where the CPU
+/// Largest gap between the GPU and the CPU over every `stride`-th look after `from`, or `.None` where the CPU
 /// grades anyway.
-priv fn grade_gap(w: u32, h: u32, stride: u64) -> Option<(u32, u32)>
+priv fn grade_gap(w: u32, h: u32, from: u64, stride: u64) -> Option<(u32, u32)>
     needs { Host, ui.WindowHost, GradeTestHost, std.sys.Env, std.sys.Stdio } fails { Error } {
     let shell = ui.Window.open(w.to_f32(), h.to_f32(), "Grade", ui.tokens.Theme.Dark,
         ui.SurfaceMode.Headless { scale: ui.BackingScale.Scale1x })
@@ -149,7 +160,7 @@ priv fn grade_gap(w: u32, h: u32, stride: u64) -> Option<(u32, u32)>
     let compared = false
     let looks = GradeCase.looks()
     for i in 0..looks.len() {
-        if i % stride != 0 { continue }
+        if i % stride != from { continue }
         let (name, look) = looks[i]
         for mode in 0u32..4u32 {
             let c = GradeCase { w, h, plate: mode >= 2u32, deep: mode % 2u32 == 1u32, look: cinema_packet(look, h.to_f32()) }
@@ -162,6 +173,7 @@ priv fn grade_gap(w: u32, h: u32, stride: u64) -> Option<(u32, u32)>
                 return .None
             }
             compared = true
+            assert c.lit(std.buf.slice<u8>(first, 0, first.len()))
             let gap = c.gap(std.buf.slice<u8>(first, 0, first.len()), std.buf.slice<u8>(cpu, 0, cpu.len()))
             let bits = if c.deep { 1u64 } else { 0u64 }
             if gap.codes > worst[bits] { worst[bits] = gap.codes }
@@ -176,17 +188,24 @@ priv fn grade_gap(w: u32, h: u32, stride: u64) -> Option<(u32, u32)>
 test "bloodshot.gpu: every grade on the canvas GPU matches the CPU at an odd size, twice over" {
     if std.os.target_os() == 1u8 { return }
     provide { Host, ui.WindowHost, GradeTestHost, std.sys.SystemEnv, std.sys.SystemStdio } {
-        let .Some((codes, deep)) = grade_gap(321u32, 181u32, 1)? else { return }
+        let .Some((codes, deep)) = grade_gap(321u32, 181u32, 0, 1)? else { return }
         assert codes <= 1u32 && deep <= 64u32
     }
 }
 
-test "bloodshot.gpu: a graded 1080p and 4K frame on the canvas GPU matches the CPU" {
+test "bloodshot.gpu: graded 1080p frames on the canvas GPU match the CPU" {
     if std.os.target_os() == 1u8 { return }
     provide { Host, ui.WindowHost, GradeTestHost, std.sys.SystemEnv, std.sys.SystemStdio } {
-        let .Some((codes, deep)) = grade_gap(1920u32, 1080u32, 7)? else { return }
+        let .Some((codes, deep)) = grade_gap(1920u32, 1080u32, 0, 7)? else { return }
         assert codes <= 1u32 && deep <= 64u32
-        let .Some((codes, deep)) = grade_gap(3840u32, 2160u32, 7)? else { return }
+    }
+}
+
+test "bloodshot.gpu: a graded 4K frame on the canvas GPU matches the CPU" {
+    if std.os.target_os() == 1u8 { return }
+    provide { Host, ui.WindowHost, GradeTestHost, std.sys.SystemEnv, std.sys.SystemStdio } {
+        // every_control asks for every pass.
+        let .Some((codes, deep)) = grade_gap(3840u32, 2160u32, 14, 16)? else { return }
         assert codes <= 1u32 && deep <= 64u32
     }
 }
