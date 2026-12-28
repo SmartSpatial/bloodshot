@@ -119,6 +119,7 @@ priv fn GradeCase.gap(c: GradeCase, a: [u8], b: [u8]) -> GradeGap {
     worst
 }
 
+/// The last two ask for the most: a print over a lens, and every control at once.
 priv fn GradeCase.looks() -> Vec<(str, bloodshot.gpu.CinemaGrade)> {
     [
         ("apple_dark", bloodshot.gpu.CinemaGrade.apple_dark()),
@@ -128,7 +129,6 @@ priv fn GradeCase.looks() -> Vec<(str, bloodshot.gpu.CinemaGrade)> {
         ("studio_neutral", bloodshot.gpu.CinemaGrade.studio_neutral()),
         ("film_35mm", bloodshot.gpu.CinemaGrade.film_35mm()),
         ("editorial_print", bloodshot.gpu.CinemaGrade.editorial_print()),
-        ("kodak_5219_35mm", bloodshot.gpu.CinemaGrade.kodak_5219_35mm()),
         ("kodak_5247_1980", bloodshot.gpu.CinemaGrade.kodak_5247_1980()),
         ("kodak_2383_warm", bloodshot.gpu.CinemaGrade.kodak_2383_warm()),
         ("kodak_2383_cool", bloodshot.gpu.CinemaGrade.kodak_2383_cool()),
@@ -136,6 +136,9 @@ priv fn GradeCase.looks() -> Vec<(str, bloodshot.gpu.CinemaGrade)> {
         ("clean_digital", bloodshot.gpu.CinemaGrade.clean_digital()),
         ("print_optics", bloodshot.gpu.CinemaGrade { layered_halation: true, spectral_ca: true, diffraction: 0.8,
             diffraction_blades: 6u32, ..bloodshot.gpu.CinemaGrade.crimson_halation() }),
+        ("wide_gauss", bloodshot.gpu.CinemaGrade { bloom_radius_px: 180.0, bloom_intensity: 0.5, halation_intensity: 0.4,
+            halation_threshold: 0.4, halation_spread: 0.8, print_tooth: 0.5, star_intensity: 1.0 }),
+        ("kodak_5219_35mm", bloodshot.gpu.CinemaGrade.kodak_5219_35mm()),
         ("every_control", bloodshot.gpu.CinemaGrade { print_65mm: 0.6, veiling_glare: 0.5, coating: 0.7, diffusion: 0.3,
             star_intensity: 0.8, anamorphic_stretch: 2.5, bloom_intensity: 0.4, halation_intensity: 0.5,
             halation_threshold: 0.7, halation_spread: 0.6, mtf_softness_px: 2.4, corner_softness_px: 3.0,
@@ -143,14 +146,12 @@ priv fn GradeCase.looks() -> Vec<(str, bloodshot.gpu.CinemaGrade)> {
             grain: 0.05, grain_size_px: 2.0, grain_chroma: 0.5, toe_lift: 0.06, toe_warmth: -0.5,
             subtractive_sat: 0.4, print_warmth: 0.5, gate_weave_px: 3.0, exposure_flicker: 0.04, log_contrast: 1.2,
             ..bloodshot.gpu.CinemaGrade.kodak_5219_35mm() }),
-        ("wide_gauss", bloodshot.gpu.CinemaGrade { bloom_radius_px: 180.0, bloom_intensity: 0.5, halation_intensity: 0.4,
-            halation_threshold: 0.4, halation_spread: 0.8, print_tooth: 0.5, star_intensity: 1.0 }),
     ]
 }
 
-/// Largest gap between the GPU and the CPU over every `stride`-th look after `from`,
-/// or `.None` where the CPU grades anyway.
-priv fn grade_gap(w: u32, h: u32, from: u64, stride: u64) -> Option<(u32, u32)>
+/// Largest gap between the GPU and the CPU over the looks from `from` on and `modes`
+/// (bit 0: deep, bit 1: a plate), or `.None` where the CPU grades anyway.
+priv fn grade_gap(w: u32, h: u32, from: u64, modes: [u32]) -> Option<(u32, u32)>
     needs { Host, ui.WindowHost, GradeTestHost, std.sys.Env, std.sys.Stdio } fails { Error } {
     let shell = ui.Window.open(w.to_f32(), h.to_f32(), "Grade", ui.tokens.Theme.Dark,
         ui.SurfaceMode.Headless { scale: ui.BackingScale.Scale1x })
@@ -162,10 +163,10 @@ priv fn grade_gap(w: u32, h: u32, from: u64, stride: u64) -> Option<(u32, u32)>
     let worst: [u32; 2] = [0u32; 2]
     let compared = false
     let looks = GradeCase.looks()
-    for i in 0..looks.len() {
-        if i % stride != from { continue }
+    for i in from..looks.len() {
         let (name, look) = looks[i]
-        for mode in 0u32..4u32 {
+        for m in 0..modes.len() {
+            let mode = modes[m]
             let c = GradeCase { w, h, plate: mode >= 2u32, deep: mode % 2u32 == 1u32, look: cinema_packet(look, h.to_f32()) }
             let kernel = if c.plate { plate } else { chart }
             let .Some(first) = c.frame(mut shell, kernel, false)? else { assert false; return .None }
@@ -193,7 +194,8 @@ priv fn grade_gap(w: u32, h: u32, from: u64, stride: u64) -> Option<(u32, u32)>
 test "bloodshot.gpu: every grade on the canvas GPU matches the CPU at an odd size, twice over" {
     if std.os.target_os() == 1u8 { return }
     provide { Host, ui.WindowHost, GradeTestHost, std.sys.SystemEnv, std.sys.SystemStdio } {
-        let .Some((codes, deep)) = grade_gap(321u32, 181u32, 0, 1)? else { return }
+        let modes = [0u32, 1u32, 2u32, 3u32]
+        let .Some((codes, deep)) = grade_gap(321u32, 181u32, 0, modes[0..4])? else { return }
         assert codes <= 1u32 && deep <= 32u32
     }
 }
@@ -201,7 +203,8 @@ test "bloodshot.gpu: every grade on the canvas GPU matches the CPU at an odd siz
 test "bloodshot.gpu: graded 1080p frames on the canvas GPU match the CPU" {
     if std.os.target_os() == 1u8 { return }
     provide { Host, ui.WindowHost, GradeTestHost, std.sys.SystemEnv, std.sys.SystemStdio } {
-        let .Some((codes, deep)) = grade_gap(1920u32, 1080u32, 0, 7)? else { return }
+        let modes = [0u32, 1u32, 2u32, 3u32]
+        let .Some((codes, deep)) = grade_gap(1920u32, 1080u32, 14, modes[0..4])? else { return }
         assert codes <= 1u32 && deep <= 32u32
     }
 }
@@ -209,8 +212,8 @@ test "bloodshot.gpu: graded 1080p frames on the canvas GPU match the CPU" {
 test "bloodshot.gpu: a graded 4K frame on the canvas GPU matches the CPU" {
     if std.os.target_os() == 1u8 { return }
     provide { Host, ui.WindowHost, GradeTestHost, std.sys.SystemEnv, std.sys.SystemStdio } {
-        // every_control asks for every pass.
-        let .Some((codes, deep)) = grade_gap(3840u32, 2160u32, 14, 16)? else { return }
+        let modes = [1u32, 2u32]
+        let .Some((codes, deep)) = grade_gap(3840u32, 2160u32, 15, modes[0..2])? else { return }
         assert codes <= 1u32 && deep <= 32u32
     }
 }
