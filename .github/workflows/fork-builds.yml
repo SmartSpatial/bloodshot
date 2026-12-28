@@ -34,10 +34,11 @@ jobs:
         run: |
           apt-get -o Acquire::Retries=3 update -qq
           DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y -qq --no-install-recommends \
-            ca-certificates curl git unzip xz-utils pkg-config gcc clang-19 patchelf libvulkan1 mesa-vulkan-drivers \
+            ca-certificates curl git unzip xz-utils pkg-config gcc clang-19 patchelf libvulkan1 libegl1 \
             libwayland-dev libxkbcommon-dev libx11-dev libxcb1-dev libxcb-randr0-dev libdbus-1-dev \
             libfribidi-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev \
-            libpng-dev libcairo2-dev libexif-dev libglu1-mesa-dev libicu-dev zlib1g-dev
+            libpng-dev libcairo2-dev libexif-dev libglu1-mesa-dev libicu-dev zlib1g-dev \
+            mesa-vulkan-drivers
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false

@@ -31,7 +31,9 @@ linux() {
   mkdir "$dir/lib" "$dir/licenses"
   cp /usr/local/bin/{ffmpeg,ffprobe} "$dir/"
   cp /usr/local/LICENSE.txt "$dir/licenses/ffmpeg"
-  { echo /usr/lib/x86_64-linux-gnu/libvulkan.so.1; ldd "$dir"/{bloodshot,ffmpeg,ffprobe} | awk '$2 == "=>" { print $3 }'; } |
+  # ldd can't show two: wgpu-native loads libvulkan, and NVIDIA's driver loads libEGL.
+  { ls /usr/lib/x86_64-linux-gnu/lib{vulkan,EGL}.so.1
+    ldd "$dir"/{bloodshot,ffmpeg,ffprobe} | awk '$2 == "=>" { print $3 }'; } |
     grep -Ev "$system" | sort -u | while read -r lib; do
     cp -L "$lib" "$dir/lib/"
     [[ $lib != /usr/local/* ]] || continue
