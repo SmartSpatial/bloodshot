@@ -4,7 +4,7 @@ name: fork builds
 
 on:
   push:
-    branches: [dev]
+    branches: [dev, claude/fork-builds] # TEMPORARY: try the build jobs before the merge
     paths-ignore: ["docs/**", "**/*.md"]
   workflow_dispatch:
 
