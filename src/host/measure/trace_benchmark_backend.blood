@@ -1,0 +1,75 @@
+/// Which renderer produced a `trace_benchmark` scene, as reported by the native host, and the
+/// `--compare` warnings that follow from it. `BLOODSHOT_TRACE` names a request; the host may still
+/// fall back to the CPU, so the report never records the variable itself.
+namespace bloodshot
+
+/// The last exposure's renderer: `metalrt`, `wgpu` or `cpu`. `name` is empty when `BLOODSHOT_TRACE`
+/// named a backend that refused the scene; `reason` explains that refusal, or a fallback to `cpu`.
+priv struct TraceBenchBackend {
+    priv name: str
+    priv adapter: Option<str>
+    priv reason: Option<str>
+}
+
+/// A scene the requested backend refused to render.
+@derive(std.Json)
+priv struct TraceBenchRefusal {
+    priv scene: str
+    priv reason: str
+}
+
+priv fn TraceBenchBackend.line(lines: Vec<str>, i: u64) -> Option<str> {
+    if i < lines.len() && !lines[i].is_empty() { .Some(lines[i].clone()) } else { .None }
+}
+
+/// Reads the host's three-line record of this thread's last exposure.
+priv fn read_trace_bench_backend() -> TraceBenchBackend needs { Host } {
+    let bytes: buf<u8> = std.buf.filled<u8>(HOST_ERR_CAP, 0u8)
+    let n = Host.pathtrace_backend(mut std.buf.slice_mut<u8>(mut bytes, 0, HOST_ERR_CAP))
+    let lines = split_byte_strict(std.text.from_utf8_lossy(std.buf.slice<u8>(bytes, 0, n)), '\n')
+    TraceBenchBackend {
+        name: TraceBenchBackend.line(lines, 0) ?? ""
+        adapter: TraceBenchBackend.line(lines, 1)
+        reason: TraceBenchBackend.line(lines, 2)
+    }
+}
+
+/// The reason in `detail` when it reports a scene refused by the requested backend; `.None` for
+/// every other failure, which must end the run.
+priv fn trace_bench_refusal(detail: str) -> Option<str> needs { Host } {
+    let last = read_trace_bench_backend()
+    if last.name.is_empty() && last.reason is .Some(reason) && detail.contains(reason) { return .Some(reason) }
+    .None
+}
+
+/// Every backend that rendered a scene, in order of first use: `wgpu`, or `wgpu+cpu` after a fallback.
+priv fn trace_bench_backends(rows: Vec<TraceBenchSceneReport>) -> str {
+    let names: Vec<str> = []
+    for i in 0..rows.len() {
+        if !names.contains(rows[i].backend) { names.push(rows[i].backend.clone()) }
+    }
+    std.text.join(names, "+")
+}
+
+/// Lines under the Markdown table: each fallback and each refused scene, or nothing.
+priv fn trace_bench_notes(rep: TraceBenchReport) -> str {
+    let o: str = ""
+    for i in 0..rep.scenes.len() {
+        let r = rep.scenes[i]
+        if r.fallback is .Some(why) { o.push("Fallback: ${r.scene} ran on ${r.backend} ($why)\n") }
+    }
+    if rep.refused is .Some(refused) {
+        for i in 0..refused.len() { o.push("Refused: ${refused[i].scene} (${refused[i].reason})\n") }
+    }
+    if o.is_empty() { o } else { "\n$o" }
+}
+
+/// Why `before` and `after` do not compare the renderers their user asked for, if so. Two different
+/// backends chosen on purpose need no warning.
+priv fn trace_bench_fallback_warning(before: TraceBenchSceneReport, after: TraceBenchSceneReport) -> Option<str> {
+    if before.backend == after.backend { return .None }
+    let why = if before.fallback is .Some(b) { "before fell back: $b" }
+        else if after.fallback is .Some(a) { "after fell back: $a" }
+        else { return .None }
+    .Some("${before.scene}: ${before.backend} against ${after.backend} (${why})")
+}

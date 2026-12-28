@@ -326,3 +326,12 @@ BLOODSHOT_EXPORT uint64_t bloodshot_pathtrace_chart(const float *p, uint64_t np,
     pthread_mutex_unlock(&bs_cv_mu);
     return ok;
 }
+
+// MetalRT renders every exposure or fails it, so there is no fallback to report.
+BLOODSHOT_EXPORT uint64_t bloodshot_pathtrace_backend(uint8_t *out, uint64_t cap) {
+    @autoreleasepool {
+        char text[256];
+        snprintf(text, sizeof(text), "metalrt\n%s\n", bs_metal_device().name.UTF8String);
+        return bs_err_copy(text, sizeof(text), out, cap);
+    }
+}
