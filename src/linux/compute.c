@@ -123,6 +123,15 @@ static void uncaptured(WGPUDevice const *,WGPUErrorType type,WGPUStringView m,vo
   }
   atomic_store_explicit(&slot->uncaptured,2,memory_order_release);
 }
+// Never lose the tracer over ray queries: ask again without them.
+static bool refused(Compute *g,WGPUDeviceDescriptor *dd) {
+  if (!g->queries || is_lost(g)) return false;
+  fprintf(stderr,"compute: no device with ray queries (%s)\n",g->error);
+  g->queries=false;
+  g->error[0]=0;
+  dd->requiredFeatureCount=0;
+  return true;
+}
 Compute *bs_compute(void) {
   Compute *g=&tls_compute.gpu;
   if (is_lost(g)) {
@@ -176,9 +185,23 @@ Compute *bs_compute(void) {
   WGPURequestDeviceCallbackInfo dcb=WGPU_REQUEST_DEVICE_CALLBACK_INFO_INIT;
   dcb.mode=WGPUCallbackMode_AllowSpontaneous;
   dcb.callback=device; dcb.userdata1=&w;
-  w.done=false;
-  wgpuAdapterRequestDevice(w.adapter,&dd,dcb);
-  if (wait(&w)) {
+#ifdef WGPU_NATIVE_ACCELERATION_STRUCTURES
+  // BLOODSHOT_RAY_QUERY=0 keeps the compute shader's own traversal.
+  const char *want=getenv("BLOODSHOT_RAY_QUERY");
+  const WGPUFeatureName rays=(WGPUFeatureName)WGPUNativeFeature_RayQuery;
+  if (!g->software && wgpuAdapterHasFeature(w.adapter,rays)) {
+    if (getenv("BLOODSHOT_GPU_INFO")) fprintf(stderr,"compute: ray queries available\n");
+    g->queries=!(want && !strcmp(want,"0"));
+    dd.requiredFeatures=&rays; dd.requiredFeatureCount=g->queries;
+  }
+#endif
+  bool ok;
+  do {
+    w.done=false;
+    wgpuAdapterRequestDevice(w.adapter,&dd,dcb);
+    ok=wait(&w);
+  } while (!ok && refused(g,&dd));
+  if (ok) {
     g->queue=wgpuDeviceGetQueue(g->device);
     if (!g->queue) {
       wgpuDeviceRelease(g->device);
@@ -219,10 +242,8 @@ bool bs_pop(Compute *gpu) {
   bool uncap=take_uncaptured(gpu);
   return ok && !lost && !uncap;
 }
-WGPUComputePipeline bs_pipeline(Compute *gpu,const WGPUShaderModuleDescriptor *md,const char *entry) {
-  if (!gpu || !gpu->device || is_lost(gpu)) return NULL;
-  bs_push(gpu);
-  WGPUShaderModule m=wgpuDeviceCreateShaderModule(gpu->device,md);
+// Takes over the module and the error scopes pushed before its creation.
+static WGPUComputePipeline arm(Compute *gpu,WGPUShaderModule m,const char *entry) {
   if (!bs_pop(gpu) || !m) { if (m) wgpuShaderModuleRelease(m); return NULL; }
   WGPUComputePipelineDescriptor pd=WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
   pd.compute.module=m;
@@ -233,12 +254,29 @@ WGPUComputePipeline bs_pipeline(Compute *gpu,const WGPUShaderModuleDescriptor *m
   if (!bs_pop(gpu)) { if (pipe) wgpuComputePipelineRelease(pipe); return NULL; }
   return pipe;
 }
+WGPUComputePipeline bs_pipeline(Compute *gpu,const WGPUShaderModuleDescriptor *md,const char *entry) {
+  if (!gpu || !gpu->device || is_lost(gpu)) return NULL;
+  bs_push(gpu);
+  return arm(gpu,wgpuDeviceCreateShaderModule(gpu->device,md),entry);
+}
 WGPUComputePipeline bs_wgsl(Compute *gpu,const char *source,const char *entry) {
   WGPUShaderSourceWGSL wgsl=WGPU_SHADER_SOURCE_WGSL_INIT;
   wgsl.code=(WGPUStringView){source,strlen(source)};
   WGPUShaderModuleDescriptor md=WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
   md.nextInChain=&wgsl.chain;
   return bs_pipeline(gpu,&md,entry);
+}
+// For source that validates its own rays: wgpu's tracking of each query costs
+// a sixth of a trace. Bounds checks and loop limits stay.
+WGPUComputePipeline bs_wgsl_queries(Compute *gpu,const char *source,const char *entry) {
+  if (!gpu || !gpu->device || is_lost(gpu)) return NULL;
+  WGPUShaderSourceWGSL wgsl=WGPU_SHADER_SOURCE_WGSL_INIT;
+  wgsl.code=(WGPUStringView){source,strlen(source)};
+  WGPUShaderModuleDescriptor md=WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
+  md.nextInChain=&wgsl.chain;
+  bs_push(gpu);
+  return arm(gpu,wgpuDeviceCreateShaderModuleTrusted(gpu->device,&md,
+    WGPUShaderRuntimeChecks_BoundsChecks|WGPUShaderRuntimeChecks_ForceLoopBounding),entry);
 }
 void bs_release(Storage *b) {
   if (b->handle) wgpuBufferRelease(b->handle);
@@ -265,6 +303,26 @@ bool bs_upload(Compute *gpu,Storage *b,const void *data,size_t n) {
   wgpuQueueWriteBuffer(gpu->queue,b->handle,0,data,n);
   return true;
 }
+// Submits the commands so far, waits for them and opens the next encoder.
+// Call it between bs_push and bs_pop. wgpu aborts the process when it is given
+// an invalid command buffer, so recording errors have to surface first.
+bool bs_flush(Compute *gpu,WGPUCommandEncoder *enc) {
+  WGPUCommandBuffer cb=wgpuCommandEncoderFinish(*enc,NULL);
+  wgpuCommandEncoderRelease(*enc);
+  *enc=NULL;
+  bool ok=bs_pop(gpu) && cb;
+  bs_push(gpu);
+  if (ok) {
+    wgpuQueueSubmit(gpu->queue,1,&cb);
+    wgpuDevicePoll(gpu->device,true,NULL);
+    if (gpu->instance) wgpuInstanceProcessEvents(gpu->instance);
+    ok=bs_pop(gpu);
+    bs_push(gpu);
+  }
+  if (cb) wgpuCommandBufferRelease(cb);
+  if (ok) *enc=wgpuDeviceCreateCommandEncoder(gpu->device,NULL);
+  return *enc!=NULL;
+}
 bool bs_dispatch(Compute *gpu,WGPUCommandEncoder enc,WGPUComputePipeline pipe,
                  const Binding *args,unsigned count,unsigned nx,unsigned ny,unsigned nz) {
   // Up to eight storage buffers and one batch uniform.
@@ -279,7 +337,7 @@ bool bs_dispatch_inputs(Compute *gpu,WGPUCommandEncoder enc,WGPUComputePipeline 
                         const Binding *args,unsigned mask,const Extras *extra,unsigned nx,unsigned ny,unsigned nz) {
   if (!gpu || !gpu->device || is_lost(gpu) || !pipe || !enc || (mask&~511u) || (mask && !args) || !nx || !ny || !nz || nx>65535 || ny>65535 || nz>65535)
     return false;
-  WGPUBindGroupEntry entries[15];
+  WGPUBindGroupEntry entries[16];
   unsigned count=0;
   for (unsigned j=0;mask;j++,mask>>=1) {
     if (!(mask&1)) continue;
@@ -292,7 +350,7 @@ bool bs_dispatch_inputs(Compute *gpu,WGPUCommandEncoder enc,WGPUComputePipeline 
     item->size=args[j].storage.size-args[j].offset;
   }
   if (extra) {
-    if (extra->count>6) return false;
+    if (extra->count>7) return false;
     memcpy(entries+count,extra->entries,extra->count*sizeof *entries);
     count+=extra->count;
   }
@@ -317,6 +375,42 @@ bool bs_dispatch_inputs(Compute *gpu,WGPUCommandEncoder enc,WGPUComputePipeline 
 static void mapped(WGPUMapAsyncStatus status,WGPUStringView msg,void *ctx,void *) {
   finish(ctx,status==WGPUMapAsyncStatus_Success,msg,"wgpu readback failed: ");
 }
+static bool settle(Compute *g,WGPUBuffer staging,WGPUMapMode mode,size_t total) {
+  Wait w={.gpu=g,.poll=true};
+  WGPUBufferMapCallbackInfo mc=WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
+  // Loaned UI devices have no exposed instance; DevicePoll delivers
+  // spontaneous callbacks without touching the offscreen compute device.
+  mc.mode=g->instance ? WGPUCallbackMode_AllowProcessEvents : WGPUCallbackMode_AllowSpontaneous;
+  mc.callback=mapped; mc.userdata1=&w;
+  wgpuBufferMapAsync(staging,mode,0,total,mc);
+  if (wait(&w)) return true;
+  if (w.ok) wgpuBufferUnmap(staging);
+  return false;
+}
+// Submit `enc` and wait until the first `total` bytes of `staging` are readable.
+static const void *map(Compute *g,WGPUCommandEncoder enc,Storage staging,size_t total) {
+  WGPUCommandBuffer cb=wgpuCommandEncoderFinish(enc,NULL);
+  if (!cb) {
+    if (!g->error[0]) strcpy(g->error,"wgpu readback failed: cannot finish command encoder");
+    return NULL;
+  }
+  wgpuQueueSubmit(g->queue,1,&cb);
+  wgpuCommandBufferRelease(cb);
+  if (!settle(g,staging.handle,WGPUMapMode_Read,total)) return NULL;
+  const void *p=wgpuBufferGetConstMappedRange(staging.handle,0,total);
+  if (!p) {
+    if (!g->error[0]) strcpy(g->error,"wgpu readback failed: null mapped range");
+    wgpuBufferUnmap(staging.handle);
+  }
+  return p;
+}
+// Read in place, then hand the staging buffer back with bs_unmap.
+const void *bs_map(Compute *g,WGPUCommandEncoder enc,Storage from,Storage staging,size_t n) {
+  if (!g || !g->device || !g->queue || is_lost(g) || !enc || !n || (n&3) || n>from.size || n>staging.size) return NULL;
+  wgpuCommandEncoderCopyBufferToBuffer(enc,from.handle,0,staging.handle,0,n);
+  return map(g,enc,staging,n);
+}
+void bs_unmap(Storage staging) { wgpuBufferUnmap(staging.handle); }
 bool bs_read_rect(Compute *g,WGPUCommandEncoder enc,Storage from,Storage staging,void *result,
                   size_t row_bytes,size_t x_off,size_t y_off,size_t copy_bytes,unsigned rows) {
   if (!g || !g->device || !g->queue || is_lost(g) || !enc || !result || !rows || (copy_bytes&3) || (x_off&3) || (row_bytes&3) ||
@@ -333,35 +427,14 @@ bool bs_read_rect(Compute *g,WGPUCommandEncoder enc,Storage from,Storage staging
       wgpuCommandEncoderCopyBufferToBuffer(enc,from.handle,(y_off+r)*row_bytes+x_off,
                                            staging.handle,(size_t)r*copy_bytes,copy_bytes);
   }
-  WGPUCommandBuffer cb=wgpuCommandEncoderFinish(enc,NULL);
-  if (!cb) {
-    if (!g->error[0]) strcpy(g->error,"wgpu readback failed: cannot finish command encoder");
-    return false;
-  }
-  wgpuQueueSubmit(g->queue,1,&cb);
-  wgpuCommandBufferRelease(cb);
-  Wait w={.gpu=g,.poll=true};
-  WGPUBufferMapCallbackInfo mc=WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
-  // Loaned UI devices have no exposed instance; DevicePoll delivers
-  // spontaneous callbacks without touching the offscreen compute device.
-  mc.mode=g->instance ? WGPUCallbackMode_AllowProcessEvents : WGPUCallbackMode_AllowSpontaneous;
-  mc.callback=mapped; mc.userdata1=&w;
-  wgpuBufferMapAsync(staging.handle,WGPUMapMode_Read,0,total,mc);
-  if (!wait(&w)) {
-    if (w.ok) wgpuBufferUnmap(staging.handle);
-    return false;
-  }
-  const uint8_t *p=wgpuBufferGetConstMappedRange(staging.handle,0,total);
-  if (p) {
-    uint8_t *dst=result;
-    if (copy_bytes==row_bytes) memcpy(dst+y_off*row_bytes,p,total);
-    else for (unsigned r=0;r<rows;r++)
-      memcpy(dst+(y_off+r)*row_bytes+x_off,p+(size_t)r*copy_bytes,copy_bytes);
-  } else if (!g->error[0]) {
-    strcpy(g->error,"wgpu readback failed: null mapped range");
-  }
-  wgpuBufferUnmap(staging.handle);
-  return p!=NULL && !is_lost(g);
+  const uint8_t *p=map(g,enc,staging,total);
+  if (!p) return false;
+  uint8_t *dst=result;
+  if (copy_bytes==row_bytes) memcpy(dst+y_off*row_bytes,p,total);
+  else for (unsigned r=0;r<rows;r++)
+    memcpy(dst+(y_off+r)*row_bytes+x_off,p+(size_t)r*copy_bytes,copy_bytes);
+  bs_unmap(staging);
+  return !is_lost(g);
 }
 bool bs_read(Compute *g,WGPUCommandEncoder enc,Storage from,Storage staging,void *result,size_t n) {
   return bs_read_rect(g,enc,from,staging,result,n,0,0,n,1);
