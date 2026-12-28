@@ -183,6 +183,11 @@ Options and overrides:
   override individual downloads with local prefixes. `-Force` re-extracts and
   re-stages `target\win` and `pkg/`; `-NoPkg` leaves `pkg/` untouched;
   `-SkipVerify` skips the `deps_check.exe` and `DelayImport` check.
+- `-RayQuery` builds wgpu-native from source with acceleration structures instead of
+  downloading the release, using [build-wgpu-native.sh](../scripts/build-wgpu-native.sh)
+  and a temporary private Rust. It needs Git Bash and LLVM's `libclang.dll`.
+  `-WgpuRoot <prefix>` installs a copy that was built before. To go back, run setup
+  without either option.
 - If you override `BLOOD_CACHE_DIR`, point it at a native Windows path outside
   the checkout.
 
