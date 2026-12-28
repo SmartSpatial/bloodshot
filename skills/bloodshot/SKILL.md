@@ -1,6 +1,6 @@
 ---
 name: bloodshot
-description: Install Bloodshot, and direct, write, render and check its films in Blood. Use for motion graphics, kinetic type, 3D modeling, materials, lights, simulation, cameras, acting, tracking, editing, sound, grading, slow renders, QA and engine tools.
+description: Install Bloodshot, and direct, write, render and check its films in Blood. Use for motion graphics, kinetic type, 3D modeling, materials, lights, simulation, cameras, acting, tracking, editing, sound, grading, slow renders, QA and engine tools. Makes rendered films, not realtime, interactive or playable apps.
 ---
 
 # Bloodshot
@@ -8,6 +8,8 @@ description: Install Bloodshot, and direct, write, render and check its films in
 **The pin touches the socket. The socket lights.** Start with a change that specific. It gives you the pose to draw, the frame to inspect and the instant the sound should land.
 
 **Author in Blood.** A film is `t_ns -> Frame`. Build the rig, assets, simulation and soundtrack once. Draw from `sample.t_ns`. Seed variation. A backward seek, a verifier run and a shutter sample must all find the same world.
+
+**Rendered films, not realtime apps.** The result is a finished video. For something people click, walk through or play, use a realtime engine such as Unreal or Three.js. The window a film opens is only for checking it: it is silent, and heavy 3D can't keep up.
 
 ## From a question to a shot
 
