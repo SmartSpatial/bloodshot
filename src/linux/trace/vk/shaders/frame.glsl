@@ -8,6 +8,9 @@ layout(constant_id=5) const bool hasAlpha=false;
 layout(constant_id=6) const bool hasFog=false;
 layout(constant_id=7) const bool clearShadows=false;
 layout(constant_id=8) const bool hasPaint=false;
+layout(constant_id=9) const bool hasNested=false;
+layout(constant_id=10) const bool hasRough=false;
+layout(constant_id=11) const bool hasSplit=false;
 
 struct Object {
     vec4 x,y,z,offset,base,emit,medium,finish,optic,detail,maps,pbr,coat,film;
@@ -60,6 +63,8 @@ struct Surface {
     float rough,coatRough,metal,ao,footprint;
     bool front;
 };
+// While denoising, clear shadows own the caustic that a camera path would find.
+bool automaticShadows() { return hasSplit && cam.limits.x>0. && cam.quality.y>=4.; }
 float peak(vec3 v) { return max(v.x,max(v.y,v.z)); }
 float sq(float x) { return x*x; }
 float luma(vec3 v) { return dot(v,vec3(.2126,.7152,.0722)); }

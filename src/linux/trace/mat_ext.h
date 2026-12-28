@@ -15,6 +15,17 @@ typedef struct {
   int n;
 } PtMediumStack;
 
+// GPU backends without MatExt reject a scene when any material uses one.
+static inline bool pt_mat_ext_active(const BsMatExt *ext,bool visible) {
+  // pt_mediums_attach clears mask on optically inactive ior==1 null-medium boxes
+  // so they can stay on a GPU; guard any still-visible medium_id defensively.
+  return ext && (ext->present_bits || ext->matte_group || ext->weather_flags ||
+                 (visible && ext->medium_id) ||
+                 ext->triplanar_scale!=0.f || ext->dielectric_priority ||
+                 ext->weave_warp || ext->weft_finish || ext->weft_anisotropy!=0.f ||
+                 ext->specular_aa!=0.f || ext->sheer || ext->fiber_tt || ext->fiber_tint);
+}
+
 static inline uint8_t pt_obj_prio(const Object *o) {
   return (o->ext && o->m.finish.w == 0.f) ? (uint8_t)(o->ext->dielectric_priority & 0xffu) : 0u;
 }

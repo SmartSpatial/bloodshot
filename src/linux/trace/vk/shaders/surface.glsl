@@ -31,7 +31,9 @@ Surface surfaceAt(Hit h,Ray r,float width,mat3 frame,bool raster) {
     vec2 st=a.b.zw,u=b.b.zw-st,v=c.b.zw-st;
     float det=u.x*v.y-u.y*v.x;
     mat3 f=tangent(n,(ab*v.y-ac*u.y)*(det<0. ? -1. : 1.),(ac*u.x-ab*v.x)*det);
-    Surface s=Surface(f,f,r.o+h.t*r.d,g,m.base.xyz,m.emit.xyz,m.base.w,m.optic.y,m.emit.w,1.,width,front);
+    // Interpolate the hit instead of walking t: a distant hit keeps its precision.
+    vec3 point=m.offset.xyz+tr*(a.a.xyz*(1.-h.uv.x-h.uv.y)+b.a.xyz*h.uv.x+c.a.xyz*h.uv.y);
+    Surface s=Surface(f,f,point,g,m.base.xyz,m.emit.xyz,m.base.w,m.optic.y,m.emit.w,1.,width,front);
     vec2 paint=vec2(0);
     if (hasPaint && (m.mask&0x40000000u)!=0u) {
         uvec3 p=ix+(m.mask&0x1fffffffu);

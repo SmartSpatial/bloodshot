@@ -2,34 +2,94 @@
 /// CPU-only Linux. Set BLOODSHOT_TRACE=vulkan to require the live ICD tests.
 namespace bloodshot
 
-priv fn vulkan_panel(moving: bool) needs { Host } fails { Error } {
+// Each draws one small scene that the Vulkan shaders cannot trace, and names
+// the reason the host must give before it looks for a device.
+priv const VULKAN_REJECTIONS: [(str, str); 16] = [
+    ("motion", "moving instances"),
+    ("specular_aa", "extended material channels"),
+    ("priority", "extended material channels"),
+    ("spheres", "sphere clouds"),
+    ("medium", "heterogeneous media"),
+    ("holdout", "holdouts"),
+    ("wetness", "procedural surface detail"),
+    ("skin", "subsurface scattering"),
+    ("fuzz", "fuzz"),
+    ("relief", "parallax occlusion"),
+    ("milk", "glass volume scattering"),
+    ("prism", "dispersion"),
+    ("shell", "pane or shell optics"),
+    ("air", "participating air"),
+    ("sky", "linear environment filtering"),
+    ("crop", "crop regions"),
+]
+
+priv fn vulkan_panel(kind: str) needs { Host } fails { Error } {
     let g = Geometry3D {}
     let panel = g.add(Mesh3D.panel())
+    let height = g.image(1u32, 1u32, [128u8, 0, 0, 255])?
+    let trace = Trace3D { spp: 1u32, bounces: 1u32 }
+    if kind == "air" { trace.air = Air3D { sigma_s: 0.1 } }
+    if kind == "sky" { trace.hdri = Environment3D { image: g.hdr(panorama_markers_hdr().view_of())?, linear_filter: true } }
     let s = Scene3D {}
     s.begin(
         Camera3D { eye: v3(0.0, 0.0, 3.0), target: v3(0.0, 0.0, 0.0), focus_distance: 3.0, fov_y_deg: 45.0 },
-        Trace3D { spp: 1u32, bounces: 1u32 },
+        trace,
     )
-    if moving {
+    if kind == "motion" {
         s.moving_instance(panel, Transform3D {}, Transform3D.at(v3(0.2, 0.0, 0.0)), Material3D {})
+    } else if kind == "spheres" {
+        s.instance(panel, Transform3D.at(v3(0.0, 0.0, -2.0)), Material3D {})
+        let cloud = SphereCloud3D {}
+        cloud.push(v3(0.0, 0.0, 0.0), 0.5)
+        s.sphere_cloud(cloud, Transform3D {}, Material3D {})
+    } else if kind == "medium" {
+        let vol = Vol3D.new(2u32, 2u32, 2u32)?
+        vol.fill(0.0, 0.5, 0.0, 1.0)
+        let medium = Medium3D { volume: g.volume(vol, .Rgba8Unorm)?, majorant: 2.0, sigma_a_scale: v3(1.0, 1.0, 1.0) }
+        s.instance(g.add(v3d_cube()), Transform3D {}, Material3D { ior: 1.0, transmission: 1.0, medium })
+    } else if kind == "shell" {
+        s.optical_shell(panel, Transform3D {}, Material3D { ior: 1.5, transmission: 1.0 }, 0.01)
     } else {
-        s.instance(panel, Transform3D {}, Material3D {})
+        s.instance(panel, Transform3D {}, match kind {
+            "specular_aa" => Material3D { specular_aa: 0.5 },
+            "priority" => Material3D { ior: 1.5, dielectric_priority: 2u8 },
+            "holdout" => Material3D { holdout: true },
+            "wetness" => Material3D { wetness: 0.5 },
+            "skin" => Material3D { subsurface: 0.5, subsurface_radius: v3(0.1, 0.05, 0.02) },
+            "fuzz" => Material3D { fuzz_weight: 0.5 },
+            "relief" => Material3D { height_map: height, height_scale: 0.05 },
+            "milk" => Material3D { ior: 1.5, sigma_s: v3(1.0, 1.0, 1.0) },
+            "prism" => Material3D { ior: 1.5, dispersion: 0.01 },
+            _ => Material3D {},
+        })
     }
+    defer Host.pathtrace_region(0u32, 0u32, 0u32, 0u32)
+    if kind == "crop" { Host.pathtrace_region(2u32, 2u32, 4u32, 4u32) }
     let _ = trace_size(g, s, 8u32, 8u32)?
 }
 
-test "bloodshot: forced Vulkan rejects motion before discovery and fails closed without an ICD" {
+priv fn vulkan_refusal(kind: str) -> str needs { Host } {
+    try {
+        vulkan_panel(kind)?
+        ""
+    } catch { Error { detail, .. } => detail }
+}
+
+test "bloodshot: forced Vulkan rejects unported features before discovery and fails closed without an ICD" {
     if std.os.target_os() != 0u8 { return }
-    provide { Host, std.sys.SystemEnv, std.sys.SystemProcess } {
+    provide { Host, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemStdio } {
         if std.sys.Env.var("BLOODSHOT_VULKAN_ERROR_CHILD") is .Some(_) {
-            for moving in [true, false] {
-                let reason = try {
-                    vulkan_panel(moving)?
-                    ""
-                } catch { Error { detail, .. } => detail }
-                assert reason.contains("Vulkan")
-                if moving { assert reason.contains("moving instances") }
+            let rejected = true
+            for (kind, expected) in VULKAN_REJECTIONS {
+                let reason = vulkan_refusal(kind)
+                if !(reason.contains("Vulkan does not support") && reason.contains(expected)) {
+                    std.sys.Stdio.eprintln("$kind: expected '$expected', got '$reason'")
+                    rejected = false
+                }
             }
+            assert rejected
+            let plain = vulkan_refusal("plain")
+            assert plain.contains("Vulkan") && !plain.contains("does not support")
             return
         }
         let cmd = std.sys.command("/usr/bin/env")
@@ -46,7 +106,8 @@ test "bloodshot: forced Vulkan rejects motion before discovery and fails closed 
         }
         let out = std.sys.Process.run_status(cmd)?
         if !(out.status is std.sys.Exit.Code { code: 0u8 }) {
-            fail err(ErrorKind.Host, "Vulkan error probe: ${out.stderr} ${out.stdout}")
+            std.sys.Stdio.eprintln("Vulkan error probe: ${out.stderr} ${out.stdout}")
+            assert false
         }
     }
 }

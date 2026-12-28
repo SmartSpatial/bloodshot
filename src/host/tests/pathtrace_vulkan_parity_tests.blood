@@ -1,0 +1,192 @@
+/// The direct Vulkan shaders must agree with the CPU reference tracer, block by
+/// block, on the optics, materials and lights they accept. A change to one tracer
+/// that is not ported to the other fails here.
+/// Set BLOODSHOT_TRACE=vulkan to require the live ICD.
+namespace bloodshot
+
+priv const VULKAN_PARITY_SCENES: [str; 15] = [
+    "slab", "slab_denoised", "nested", "frosted", "dome", "split", "tint", "housing", "cutout", "distant", "haze",
+    "finish", "mapped", "studio", "day",
+]
+// Compare means of 8 by 8 blocks: a ray that grazes an edge may round differently.
+priv const PARITY_W: u32 = 32u32
+priv const PARITY_H: u32 = 24u32
+
+priv fn vulkan_parity_blocks(kind: str) -> Vec<f32> needs { Host } fails { Error } {
+    let g = Geometry3D {}
+    let panel = g.add(Mesh3D.panel())
+    let ball = g.add(Mesh3D.sphere(0.5, 3u64))
+    let cube = g.add(Mesh3D.slab(v3(1.0, 1.0, 1.0), 0.05))
+    let checker = g.image(2u32, 2u32, [230u8, 60, 40, 255, 40, 200, 90, 255, 40, 80, 220, 255, 210, 210, 200, 255])?
+    let bumps = g.image(2u32, 2u32, [160u8, 128, 240, 255, 100, 150, 240, 255, 128, 90, 240, 255, 140, 128, 250, 255])?
+    let half = g.image(1u32, 1u32, [128u8, 0, 0, 255])?
+    let sky = g.hdr(panorama_markers_hdr().view_of())?
+    let trace = Trace3D {
+        sample_key: .Some(83u64), spp: 128u32, bounces: 6u32, firefly_limit: 0.0, environment: v3(0.2, 0.25, 0.3),
+    }
+    if kind == "slab" { trace.split_glass = true }
+    if kind == "slab_denoised" {
+        trace.split_glass = true
+        trace.denoise_passes = 2u32
+        trace.firefly_limit = 18.0
+    }
+    if kind == "frosted" { trace.filter_glossy = 0.5 }
+    if kind == "dome" {
+        trace.environment = v3(0.0, 0.0, 0.0)
+        trace.hdri = Environment3D { image: sky, rotation: 0.6, strength: 2.0 }
+    }
+    if kind == "split" {
+        trace.denoise_passes = 1u32
+        trace.firefly_limit = 4.0
+    }
+    if kind == "haze" {
+        trace.fog = Fog { density: 0.15, height_falloff: 0.4, sun_inscatter: 0.5 }
+        trace.adaptive_error = 0.02
+        trace.min_spp = 32u32
+    }
+    if kind == "studio" { trace.hdri = Environment3D { studio: true, strength: 0.5 } }
+    if kind == "day" {
+        trace.hdri = Environment3D { daylight: true, rotation: 0.3 }
+        trace.opaque_spp = 32u32
+    }
+    // Every scene but one looks at the same floor from the same place. The
+    // distant one moves both 2,000 units away, where a walked ray drifts.
+    let far = if kind == "distant" { v3(0.0, 0.0, -2000.0) } else { v3(0.0, 0.0, 0.0) }
+    let eye = v3(0.0, 1.6, 3.2)
+    let s = Scene3D {}
+    s.begin(Camera3D {
+        eye, target: far, focus_distance: far.sub(eye).length(),
+        fov_y_deg: if kind == "distant" { 0.08 } else { 42.0 },
+        lens_radius: if kind == "haze" || kind == "day" { 0.03 } else { 0.0 }, blades: if kind == "day" { 6u32 } else { 0u32 },
+    }, trace)
+    let floor = Transform3D {
+        x: v3(5.0, 0.0, 0.0), y: v3(0.0, 0.0, -5.0), z: v3(0.0, 1.0, 0.0), origin: far.add(v3(0.0, -0.5, 0.0)),
+    }
+    let matte = Material3D { albedo: v3(0.8, 0.8, 0.8), albedo_map: checker, uv_scale: 3.0, roughness: 0.9 }
+    if kind == "split" {
+        s.instance(panel, floor, Material3D { clearcoat: 0.8, coat_roughness: 0.2, roughness: 0.3, ..matte.clone() })
+    } else {
+        s.instance(panel, floor, matte.clone())
+    }
+    let glass = Material3D { albedo: v3(1.0, 1.0, 1.0), ior: 1.5, transmission: 1.0, sigma_a: v3(0.9, 0.2, 0.1) }
+    if kind == "slab" || kind == "slab_denoised" {
+        s.instance(panel, Transform3D.at(v3(0.0, 0.0, 0.6)).yaw(0.4), Material3D {
+            thin_thickness: 0.2, film_thickness_nm: 240.0, film_ior: 1.8, transparent_shadows: kind == "slab", ..glass.clone()
+        })
+        s.instance(ball, Transform3D.at(v3(0.7, 0.0, -0.4)), Material3D { metallic: 1.0, roughness: 0.25 })
+    } else if kind == "nested" {
+        // Clear of the floor. Which of two coincident planes a ray query reports is up to the driver.
+        s.instance(cube, Transform3D {}.scaled(0.9, 0.9, 0.9), glass.clone())
+        s.instance(ball, Transform3D.at(v3(0.0, 0.0, 0.1)).scaled(0.7, 0.7, 0.7), Material3D { ior: 1.33, sigma_a: v3(0.1, 1.5, 2.0), ..glass.clone() })
+    } else if kind == "frosted" {
+        s.instance(ball, Transform3D {}.scaled(1.4, 1.4, 1.4), Material3D { transmission_roughness: 0.35, ..glass.clone() })
+    } else if kind == "tint" {
+        s.instance(ball, Transform3D {}.scaled(1.4, 1.4, 1.4), Material3D {
+            albedo: v3(0.05, 0.05, 0.05), roughness: 0.35, specular_tint: v3(1.0, 0.3, 0.1), base_ior: 1.8, metallic: 0.2
+        })
+    } else if kind == "housing" {
+        s.instance(panel, Transform3D.at(v3(0.4, 1.4, 0.2)).pitch(std.f32.PI * 0.5).scaled(1.6, 1.6, 1.6), Material3D {
+            albedo: v3(0.0, 0.0, 0.0), shadow_group: 7u8, camera_visible: false
+        })
+        s.instance(ball, Transform3D {}, Material3D { roughness: 0.4 })
+    } else if kind == "finish" {
+        s.instance(ball, Transform3D.at(v3(-0.9, 0.0, 0.0)).scaled(0.9, 0.9, 0.9), Material3D {
+            albedo: v3(0.6, 0.1, 0.1), clearcoat: 0.9, coat_color: v3(1.0, 0.8, 0.5), coat_ior: 1.7, coat_roughness: 0.1
+        })
+        s.instance(ball, Transform3D {}, Material3D {
+            metallic: 1.0, roughness: 0.4, anisotropy: 0.7, film_thickness_nm: 320.0, film_ior: 1.6
+        })
+        s.instance(panel, Transform3D.at(v3(0.9, 0.0, 0.0)).yaw(0.5).scaled(0.9, 0.9, 0.9), Material3D {
+            albedo: v3(0.3, 0.7, 0.2), diffuse_transmission: 0.6, diffuse_roughness: 0.8
+        })
+    } else if kind == "mapped" {
+        s.instance(ball, Transform3D {}.scaled(1.4, 1.4, 1.4), Material3D {
+            uv_scale: 4.0, albedo_map: checker, normal_map: bumps, normal_strength: 0.8, metallic_roughness_map: checker,
+            metallic: 0.8, clearcoat: 0.7, coat_normal_map: bumps, coat_normal_strength: 0.5, coat_roughness_map: checker,
+            ao_map: checker, ao_strength: 0.7, emissive_map: checker, emission: v3(0.1, 0.1, 0.1), flip_normal_y: true
+        })
+    } else if kind == "day" {
+        s.instance(ball, Transform3D {}, glass.clone())
+        s.instance(ball, Transform3D.at(v3(0.9, 0.0, -0.3)), Material3D { albedo: v3(0.7, 0.3, 0.1) })
+    } else if kind == "cutout" {
+        s.instance(ball, Transform3D {}.scaled(1.4, 1.4, 1.4), Material3D { alpha_map: half, alpha_cutoff: 0.0, ..matte.clone() })
+    } else {
+        s.instance(ball, Transform3D.at(far).scaled(1.2, 1.2, 1.2), Material3D { roughness: 0.2, metallic: 0.6, diffuse_roughness: 0.4 })
+    }
+    if kind == "studio" {
+        s.spot(panel, Spot3D {
+            center: v3(-1.5, 2.0, 1.0), aim: v3(0.0, 0.0, 0.0), radiance: v3(60.0, 50.0, 40.0), gobo: checker, door_x: 0.3
+        })
+        s.point_light(panel, PointLight3D { position: v3(1.2, 0.8, 1.0), softening2: 0.01, intensity: v3(0.6, 0.7, 1.0) })
+        s.silk(panel, v3(0.0, 1.8, -0.8), v3(1.5, 0.0, 0.0), v3(0.0, 0.0, 0.8), v3(2.0, 2.0, 2.0))
+        s.diffuser(panel, v3(-1.6, 0.4, 0.0), v3(0.0, 0.0, -1.0), v3(0.0, 1.0, 0.0), v3(1.0, 1.5, 1.0))
+        s.studio_light_onesided(panel, v3(1.8, 0.4, 0.0), v3(0.0, 0.0, 1.0), v3(0.0, 1.0, 0.0), v3(1.5, 1.0, 1.0))
+        s.bounce_card(panel, Transform3D.at(v3(-0.8, 0.3, -1.0)), v3(0.9, 0.6, 0.6))
+        s.push_scrim(panel, Transform3D.at(v3(0.8, 0.5, -1.2)), ScrimOptions { map: checker, specular_scale: 0.4, one_sided: true })
+    } else if kind != "dome" && kind != "day" {
+        s.push_area_light(panel, AreaLight {
+            position: far.add(v3(0.8, 2.6, 0.6)), target: far, width: 1.2, height: 0.8, flux: v3(30.0, 28.0, 24.0),
+            ignore: if kind == "housing" { 7u8 } else { 0u8 }, specular_scale: if kind == "split" { 0.3 } else { 1.0 },
+        })
+    }
+    if kind == "haze" {
+        s.directional(panel, v3(-0.4, -1.0, -0.6), 2.0, v3(1.5, 1.4, 1.2))
+        s.contact_shadows(panel, 0.4, 0.6)
+    }
+    let px = trace_size(g, s, PARITY_W, PARITY_H)?
+    let blocks: Vec<f32> = []
+    for by in 0u32..PARITY_H / 8u32 {
+        for bx in 0u32..PARITY_W / 8u32 {
+            for c in 0u32..3u32 {
+                let sum = 0.0f32
+                for y in 0u32..8u32 {
+                    for x in 0u32..8u32 {
+                        let i = (by * 8u32 + y) * PARITY_W + bx * 8u32 + x
+                        sum += px[(4u32 * i + c).to_u64()]
+                    }
+                }
+                blocks.push(sum / 64.0)
+            }
+        }
+    }
+    blocks
+}
+
+test "bloodshot: Vulkan matches the CPU tracer on glass, domes, lamps, cutouts and the denoiser split" {
+    if std.os.target_os() == 1u8 { return }
+    provide { Host, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemStdio } {
+        if std.sys.Env.var("BLOODSHOT_VULKAN_PARITY_CHILD") is .Some(_) {
+            for kind in VULKAN_PARITY_SCENES {
+                for v in vulkan_parity_blocks(kind)? { std.sys.Stdio.eprintln("parity $kind $v") }
+            }
+            return
+        }
+        if (std.sys.Env.var("BLOODSHOT_TRACE") ?? "") != "vulkan" { return }
+        let out = reexec_self_with_env(
+            ["BLOODSHOT_SPP", "BLOODSHOT_BOUNCES", "BLOODSHOT_ADAPTIVE_ERROR"],
+            [("BLOODSHOT_TRACE", "cpu"), ("BLOODSHOT_VULKAN_PARITY_CHILD", "1")],
+        )?
+        if !(out.status is std.sys.Exit.Code { code: 0u8 }) {
+            fail err(ErrorKind.Host, "CPU reference: ${out.stdout} ${out.stderr}")
+        }
+        let reference = out.stderr.clone()
+        for kind in VULKAN_PARITY_SCENES {
+            let expected: Vec<f32> = []
+            let prefix = "parity $kind "
+            for line in reference.lines() {
+                if line.starts_with(prefix) {
+                    expected.push(std.num.parse_f64(line[prefix.len()..line.len()])?.to_f32())
+                }
+            }
+            let got = vulkan_parity_blocks(kind)?
+            assert expected.len() == got.len()
+            let worst = 0.0f32
+            for i in 0..got.len() {
+                let e = (got[i] - expected[i]).abs() / (expected[i].abs() + 0.02)
+                if e > worst { worst = e }
+            }
+            std.sys.Stdio.eprintln("vulkan parity $kind: worst block $worst")
+            assert worst < 0.03
+        }
+    }
+}

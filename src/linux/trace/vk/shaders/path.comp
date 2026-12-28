@@ -7,17 +7,19 @@
 #include "surface.glsl"
 #include "closure.glsl"
 #include "light.glsl"
+#include "glass.glsl"
 #include "integrate.glsl"
 
 vec4 moment(vec3 v) {
     vec3 c=clamp(v,vec3(-1.e16),vec3(1.e16));
     return vec4(v,dot(c,c)/3.);
 }
-vec4 correction(vec3 v,float knee) {
-    if (peak(v)<=knee) return vec4(0);
-    float f=knee/peak(v);
-    return moment(v*(f*(2.-f)))-moment(v);
+vec4 average(vec4 v,float count) {
+    v/=count;
+    float variance=max(0.,v.w-dot(v.xyz,v.xyz)/3.)/max(1.,count-1.);
+    return cam.quality.w*vec4(v.xyz,cam.quality.w*variance);
 }
+void swap(inout vec3 a,inout vec3 b) { vec3 t=a; a=b; b=t; }
 uint budget(mat3 axes,vec2 p) {
     uint cap=uint(cam.limits.z);
     if (cap==0u || cap>=cam.count) return cam.count;
@@ -31,19 +33,25 @@ uint budget(mat3 axes,vec2 p) {
 
 // One lane owns all samples for a pixel, in order across submissions.
 // Preserve both second moments and the two firefly candidates until resolve.
+// While denoising, the first plane holds diffuse light and the second plane
+// holds the rest, so its worst and next hold the diffuse part of a candidate.
 layout(local_size_x=8,local_size_y=8) in;
 void main() {
     uvec2 p=gl_GlobalInvocationID.xy;
     if (p.x>=cam.size.x || p.y>=tile.rows) return;
     p.y+=tile.origin;
-    uint i=p.y*cam.size.x+p.x;
+    uint i=p.y*cam.size.x+p.x,k=i+cam.size.x*cam.size.y;
     uint seed=hash32(i+uint(cam.history.x)*0x9e3779b9u);
     mat3 axes=cameraAxes();
-    Pixel px;
+    Pixel px,gloss;
     coverageSeed=seed^0xa511e9b3u; // separate pilot ray for budget()
-    if (tile.first==0u)
+    if (tile.first==0u) {
         px=Pixel(vec4(0),vec4(0),vec4(0),none,budget(axes,vec2(p)),0.,0.,vec4(0),vec4(0));
-    else px=pixels[i];
+        gloss=px;
+    } else {
+        px=pixels[i];
+        if (hasSplit) gloss=pixels[k];
+    }
     // Only paths with a second hit contribute a distance. Store that
     // count in the unused half of the budget word between submissions.
     uint secondCount=px.samples>>16;
@@ -59,7 +67,7 @@ void main() {
             secondCount=uint(s.second>0.);
         } else {
             if (s.id!=px.id) px.id=none-1u;
-            if (cam.quality.z>0.) {
+            if ((cam.mode>>31)!=0u) {
                 float inv=1./float(j+1u);
                 px.normalZ+=(s.normalZ-px.normalZ)*inv;
                 px.tintRough+=(s.tintRough-px.tintRough)*inv;
@@ -67,12 +75,15 @@ void main() {
             }
         }
         if (cam.limits.x>0. && peak(s.light)>px.third) {
-            vec3 v=s.light;
-            if (peak(v)>peak(px.worst.xyz)) { vec3 t=px.worst.xyz; px.worst.xyz=v; v=t; }
-            if (peak(v)>peak(px.next.xyz)) { vec3 t=px.next.xyz; px.next.xyz=v; v=t; }
+            vec3 v=s.light,d=s.diff;
+            if (peak(v)>peak(px.worst.xyz)) { swap(px.worst.xyz,v); if (hasSplit) swap(gloss.worst.xyz,d); }
+            if (peak(v)>peak(px.next.xyz)) { swap(px.next.xyz,v); if (hasSplit) swap(gloss.next.xyz,d); }
             px.third=peak(v);
         }
-        px.total+=moment(s.light);
+        if (hasSplit) {
+            px.total+=moment(s.diff);
+            gloss.total+=moment(s.light-s.diff);
+        } else px.total+=moment(s.light);
         if (cam.tuning.z>0. && px.tintRough.w>=0.) {
             float count=float(j+1u),d=luma(s.light)-px.worst.w;
             px.worst.w+=d/count;
@@ -84,13 +95,19 @@ void main() {
     if (tile.end==cam.count) {
         if (cam.limits.x>0. && px.samples>=4u) {
             float knee=max(cam.limits.x,4.*px.third);
-            px.total+=correction(px.worst.xyz,knee)+correction(px.next.xyz,knee);
+            for (int c=0;c<2;c++) {
+                vec3 v=c==0 ? px.worst.xyz : px.next.xyz;
+                if (peak(v)<=knee) continue;
+                float f=knee/peak(v),scale=f*(2.-f);
+                vec3 d=hasSplit ? (c==0 ? gloss.worst.xyz : gloss.next.xyz) : v;
+                px.total+=moment(d*scale)-moment(d);
+                if (hasSplit) gloss.total+=moment((v-d)*scale)-moment(v-d);
+            }
         }
         if (px.id==none-1u) px.tintRough.xyz=vec3(1);
-        float count=float(px.samples);
-        vec4 v=px.total/count;
-        float variance=max(0.,v.w-dot(v.xyz,v.xyz)/3.)/max(1.,count-1.);
-        px.total=cam.quality.w*vec4(v.xyz,cam.quality.w*variance);
+        px.total=average(px.total,float(px.samples));
+        if (hasSplit) gloss.total=average(gloss.total,float(px.samples));
     } else px.samples|=secondCount<<16;
     pixels[i]=px;
+    if (hasSplit) pixels[k]=gloss;
 }

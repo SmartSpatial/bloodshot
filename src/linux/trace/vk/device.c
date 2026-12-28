@@ -130,17 +130,53 @@ static const char *choose(Vulkan *v,VkPhysicalDevice gpu,bool force,unsigned *in
   return NULL;
 }
 
+typedef struct {
+  VkPhysicalDevice gpu;
+  VkDeviceSize memory;
+  unsigned rank;
+} Adapter;
+
+// Discrete adapters first, then integrated, virtual and software ones. A
+// tie goes to the larger device-local heap. Enumeration order is arbitrary.
+static Adapter adapter(Vulkan *v,VkPhysicalDevice gpu) {
+  VkPhysicalDeviceProperties2 props={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+  v->fn.GetPhysicalDeviceProperties2(gpu,&props);
+  VkPhysicalDeviceType type=props.properties.deviceType;
+  Adapter a={.gpu=gpu,.rank=type==VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? 3 :
+                            type==VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? 2 :
+                            type==VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU ? 1 : 0};
+  VkPhysicalDeviceMemoryProperties memory;
+  v->fn.GetPhysicalDeviceMemoryProperties(gpu,&memory);
+  for (unsigned i=0;i<memory.memoryHeapCount;i++)
+    if (memory.memoryHeaps[i].flags&VK_MEMORY_HEAP_DEVICE_LOCAL_BIT && memory.memoryHeaps[i].size>a.memory)
+      a.memory=memory.memoryHeaps[i].size;
+  return a;
+}
+static int by_rank(const void *a,const void *b) {
+  const Adapter *x=a,*y=b;
+  if (x->rank!=y->rank) return x->rank<y->rank ? 1 : -1;
+  return x->memory==y->memory ? 0 : x->memory<y->memory ? 1 : -1;
+}
+
 static const char *discover(Vulkan *v,bool force,unsigned *queue) {
   uint32_t n=0;
   if (v->fn.EnumeratePhysicalDevices(v->instance,&n,NULL) || !n) return "no Vulkan physical device (check ICD)";
   VkPhysicalDevice *gpus=calloc(n,sizeof *gpus);
-  if (!gpus) return "cannot enumerate Vulkan devices";
-  const char *error="no available Vulkan ray query adapter";
-  if (v->fn.EnumeratePhysicalDevices(v->instance,&n,gpus)==VK_SUCCESS) {
-    for (unsigned pass=0;pass<=force && error;pass++)
-      for (unsigned i=0;i<n && error;i++) error=choose(v,gpus[i],pass!=0,queue);
+  Adapter *ranked=calloc(n,sizeof *ranked);
+  const char *error="cannot enumerate Vulkan devices";
+  if (gpus && ranked && v->fn.EnumeratePhysicalDevices(v->instance,&n,gpus)==VK_SUCCESS) {
+    for (unsigned i=0;i<n;i++) ranked[i]=adapter(v,gpus[i]);
+    qsort(ranked,n,sizeof *ranked,by_rank);
+    // Report why the best adapter was refused, not the worst one.
+    const char *first=NULL;
+    for (unsigned i=0;i<n && error;i++) {
+      error=choose(v,ranked[i].gpu,force,queue);
+      if (!first) first=error;
+    }
+    if (error) error=first;
   }
   free(gpus);
+  free(ranked);
   return error;
 }
 

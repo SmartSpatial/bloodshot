@@ -15,8 +15,8 @@ struct Closure {
     float coat;
     float gloss;
     float through;
-    float tail;
-    float tailDiel;
+    vec3 tail;
+    vec3 tailDiel;
     float diffuseRough;
     float kind;
     uint id;
@@ -165,8 +165,8 @@ Closure finish(uint id, Surface s, vec3 view) {
     l.coat = 0.0;
     l.gloss = 0.0;
     l.through = 0.0;
-    l.tail = 0.0;
-    l.tailDiel = 0.0;
+    l.tail = vec3(0.0);
+    l.tailDiel = vec3(0.0);
     l.diffuseRough = 0.0;
     l.id = id;
     l.coatAxes = mat3(1.0);
@@ -214,12 +214,15 @@ Closure finish(uint id, Surface s, vec3 view) {
         vec3 st = inst ? saturate(objects[id].spec_tint.xyz) : vec3(1.0);
         float diel = min(1.0, f0 * sw);
         vec3 dielF0 = min(vec3(1.0), diel * st);
-        l.tailDiel = min(1.0, sw * saturate(25.0 * f0));
         l.f0Diel = dielF0;
-        l.tail = mix(l.tailDiel, 1.0, s.metal);
+        // The dielectric tint scales the whole Fresnel curve, not only f0.
+        float tail = min(1.0, sw * saturate(25.0 * f0));
+        l.tailDiel = st == vec3(1.0) ? vec3(tail)
+            : (tail * (1.0 - diel)) * st / max(1.0 - dielF0, vec3(1e-6));
+        l.tail = mix(l.tailDiel, vec3(1.0), s.metal);
         l.f0 = mix(dielF0, s.base, s.metal);
         l.kd *= 1.0 - s.metal;
-        if (peak(l.f0) > 0.0 || l.tail > 0.0 || l.coat > 0.0) {
+        if (peak(l.f0) > 0.0 || peak(l.tail) > 0.0 || l.coat > 0.0) {
             float aniso = objects[id].optic.x;
             float a = sqrt(1.0 - 0.92 * abs(aniso));
             vec2 axis = max(vec2(0.0004), alpha * vec2(1.0 / a, a));
@@ -329,8 +332,8 @@ Response evaluate(Closure l, vec3 d, mat3 axes) {
             float pdf = density(l.view, h, l.alpha);
             float cosI = 1.0 - saturate(dot(l.view, h));
             float p5 = sq(sq(cosI)) * cosI;
-            vec3 f = mix(l.f0, vec3(1.0), l.tail * p5);
-            vec3 fd = mix(l.f0Diel, vec3(1.0), l.tailDiel * p5);
+            vec3 f = l.f0 + (1.0 - l.f0) * (l.tail * p5);
+            vec3 fd = l.f0Diel + (1.0 - l.f0Diel) * (l.tailDiel * p5);
             vec3 diffScale = min(vec3(1.0) - fd, l.remaining);
             e.pdf += l.ps * pdf;
             if (l.diffuseRough > 0.0) {

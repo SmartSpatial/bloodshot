@@ -55,6 +55,12 @@ float lampDiffScale(Object m) {
     return (m.finish.w == -3.0 && m.cone.y > 0.0) ? 0.0 : 1.0;
 }
 
+// A panel or point lamp may name the shadow group of its own housing.
+uint lampIgnore(Object m) {
+    float k = m.finish.w;
+    return (k == 1.0 || k == 2.0 || k == 3.0 || k == 7.0 || k == 8.0) ? uint(m.cone.w) : 0u;
+}
+
 bool lampHiddenField(Object m) {
     float k = m.finish.w;
     return (k == 5.0 && m.lamp.w == 2.0) || ((k == 2.0 || k == 7.0) && m.lamp.w == 0.0);
@@ -167,7 +173,7 @@ vec3 escaped(vec3 d, float pdf, uint back, bool terminal) {
     }
     if (useEnv && cam.envP > 0.0 && !any(isnan(d)) && !any(isinf(d))) {
         float az = (d.x == 0.0 && d.z == 0.0) ? 0.0 : atan(d.x, d.z);
-        float u = fract(0.5 + (az - cam.env.z) / tau);
+        float u = fract(0.5 + (cam.env.z - az) / tau);
         float v = acos(clamp(d.y, -1.0, 1.0)) / pi;
         uvec2 q = min(cam.skySize - uvec2(1u), uvec2(vec2(u, v) * vec2(cam.skySize)));
         uint idx = q.y * cam.skySize.x + q.x;
@@ -283,7 +289,7 @@ LightSample proposeLight(vec3 p, float a, float b, float u) {
         float span = cdfNext - v.w;
         float t = span > 0.0 ? saturate((a - v.w) / max(1.e-20, span)) : 0.0;
         uint col = low - rowBase;
-        float phi = tau * ((float(col) + t) / float(nx) - 0.5) + cam.env.z;
+        float phi = tau * (0.5 - (float(col) + t) / float(nx)) + cam.env.z;
         float k = pi / float(cam.skySize.y);
         float y = float(row);
         float mu = mix(cos(k * y), cos(k * (y + 1.0)), b);
@@ -331,7 +337,7 @@ LightSample proposeLight(vec3 p, float a, float b, float u) {
             dist = sqrt(d2);
             d = to / dist;
         }
-        return LightSample(d, dist, pointFlux(m, -d, d2) * gain, pick, true, uint(m.cone.w), m.lamp.w);
+        return LightSample(d, dist, pointFlux(m, -d, d2) * gain, pick, true, lampIgnore(m), m.lamp.w);
     }
     if (m.finish.w == 6.0) {
         float c = m.cone.x;
@@ -350,11 +356,14 @@ LightSample proposeLight(vec3 p, float a, float b, float u) {
     float pdf = panelPdf(m, d, dist) * pt.w;
     if (pdf <= 0.0) return emptyLight();
     vec3 power = emittedObject(m, q, -d);
-    return LightSample(d, dist, power, pdf, lampHiddenField(m), 0u, lampSpecScale(m));
+    return LightSample(d, dist, power, pdf, lampHiddenField(m), lampIgnore(m), lampSpecScale(m));
 }
 
-vec3 direct(Surface s, Closure l, Net n, uint key, bool last) {
-    if (cam.lights == 0u && cam.envP <= 0.0) return vec3(0.0);
+struct Split { vec3 total, diff; };
+
+Split direct(Surface s, Closure l, Net n, uint key, bool last) {
+    Split dark = Split(vec3(0.0), vec3(0.0));
+    if (cam.lights == 0u && cam.envP <= 0.0) return dark;
     vec3 u = vec3(draw(n, key + 5u), draw(n, key + 6u), draw(n, key + 7u));
     vec3 p = offset(s.point, s.geometric);
     LightSample light = proposeLight(p, u.x, u.y, u.z);
@@ -362,13 +371,16 @@ vec3 direct(Surface s, Closure l, Net n, uint key, bool last) {
         p = offset(s.point, -s.geometric);
         light = proposeLight(p, u.x, u.y, u.z);
     }
-    if (!(light.pdf > 0.0) || peak(light.power) <= 0.0) return vec3(0.0);
+    if (!(light.pdf > 0.0) || peak(light.power) <= 0.0) return dark;
     Response e = evaluate(l, light.d, s.axes);
     e.spec *= light.specularScale;
-    vec3 brdf = e.matte + e.spec;
-    if (peak(brdf) <= 0.0) return vec3(0.0);
+    if (peak(e.matte + e.spec) <= 0.0) return dark;
     float w = (last || light.delta) ? 1.0 : balance(light.pdf, e.pdf);
-    vec3 flux = light.power * ((w / light.pdf) * brdf);
-    if (peak(flux) <= 0.0) return vec3(0.0);
-    return visibility(Ray(p, light.d), light.dist, light.skip) * flux;
+    vec3 power = light.power * (w / light.pdf);
+    if (peak(power * (e.matte + e.spec)) <= 0.0) return dark;
+    vec3 seen = visibility(Ray(p, light.d), light.dist, light.skip);
+    // A BSDF ray stops at a housing that this shadow ray may ignore, so the
+    // direct estimate owns the full weight behind it.
+    if (skipped && w > 1.e-12 && w < 1.0) power /= w;
+    return Split(seen * power * (e.matte + e.spec), seen * power * e.matte);
 }

@@ -2,6 +2,8 @@
 // instances stay on the fixed-function path. Only cutouts and a point
 // light with an explicitly excluded housing need candidate inspection.
 uint coverageSeed;
+bool skipped; // The last shadow ray passed the housing of its own lamp.
+vec3 reflectance(uint id,float cosine);
 uvec3 corners(uint id,uint tri) {
     uint i=objects[id].mesh+3u*tri;
     return objects[id].span+uvec3(indices[i],indices[i+1u],indices[i+2u]);
@@ -33,7 +35,10 @@ Hit traceRay(Ray r,uint mask,float start,float end,uint skip,bool anyHit) {
     rayQueryInitializeEXT(query,scene,flags,mask,r.o,start,r.d,end);
     while (rayQueryProceedEXT(query)) {
         uint id=rayQueryGetIntersectionInstanceCustomIndexEXT(query,false);
-        if (skip!=0u && objects[id].finish.w==0. && ((uint(objects[id].offset.w)>>1)&255u)==skip) continue;
+        if (skip!=0u && objects[id].finish.w==0. && ((uint(objects[id].offset.w)>>1)&255u)==skip) {
+            skipped=true;
+            continue;
+        }
         if (covered(id,rayQueryGetIntersectionPrimitiveIndexEXT(query,false),
                     rayQueryGetIntersectionBarycentricsEXT(query,false),r))
             rayQueryConfirmIntersectionEXT(query);
@@ -52,25 +57,26 @@ vec3 normalAt(Object m,Vertex a,Vertex b,Vertex c,vec2 uv,vec3 geometric) {
     return dot(n,n)<.5 ? geometric : n;
 }
 vec3 visibility(Ray r,float dist,uint skip) {
+    skipped=false;
     float end=dist*(1.-1./262144.);
     if (end<=1.e-30) return vec3(1);
     if (!clearShadows) return vec3(traceRay(r,2u,0.,end,skip,true).id==none ? 1. : 0.);
     vec3 transmission=vec3(1);
     uint solid=none,seen=0u;
     float entry=0.,start=0.;
-    bool automatic=cam.quality.z>0. && cam.limits.x>0. && cam.quality.y>=4.;
     for (int k=0;k<32;k++) {
         Hit h=traceRay(r,2u,start,end,skip,false);
         if (h.id==none) return transmission;
         Object m=objects[h.id];
         bool tinted=m.finish.w==0. && (uint(m.offset.w)&512u)!=0u && m.lamp.w>0.;
-        if (m.medium.w<=1. || (!tinted && !automatic)) return vec3(0);
+        if (m.medium.w<=1. || (!tinted && !automaticShadows())) return vec3(0);
         if (tinted && ++seen>8u) return vec3(0);
         float f0=sq((m.medium.w-1.)/(m.medium.w+1.));
         if (m.finish.w==0. && m.media.w>0.) {
-            float R=f0*saturate(m.surface.z);
-            vec3 T=exp(-m.medium.xyz*m.media.w);
-            transmission*=m.lamp.w*sq(1.-R)*T/max(1.-sq(R)*T*T,vec3(1.e-6));
+            if (m.lamp.w<=0.) return vec3(0);
+            vec3 R=(m.film.x>0. ? reflectance(h.id,1.) : vec3(f0))*saturate(m.surface.z);
+            vec3 T=exp(-m.medium.xyz*m.media.w),q=1.-R;
+            transmission*=m.lamp.w*q*q*T/max(1.-R*R*T*T,vec3(1.e-6));
         } else {
             uvec3 ix=corners(h.id,h.tri);
             Vertex a=vertices[ix.x],b=vertices[ix.y],c=vertices[ix.z];

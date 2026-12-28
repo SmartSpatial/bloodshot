@@ -477,7 +477,7 @@ static void note_cpu_fallback(const char *reason,const char *detail) {
 const char *pt_gpu(Scene *s,Exposure *e,bool *active) {
   const char *mode=getenv("BLOODSHOT_TRACE");
   *active=false;
-  if (mode && !strcmp(mode,"cpu")) return e->world->alpha ? "alpha maps require Vulkan ray queries" : NULL;
+  if (mode && !strcmp(mode,"cpu")) return NULL;
   bool force=mode && !strcmp(mode,"wgpu");
   bool vulkan=mode && !strcmp(mode,"vulkan");
   if (mode && !force && !vulkan && strcmp(mode,"auto")) return "BLOODSHOT_TRACE must be auto, vulkan, cpu or wgpu";
@@ -486,13 +486,7 @@ const char *pt_gpu(Scene *s,Exposure *e,bool *active) {
     if (!failure) { *active=true; return NULL; }
     if (getenv("BLOODSHOT_GPU_INFO")) fprintf(stderr,"trace: vulkan unavailable: %s\n",failure);
     if (vulkan) return failure;
-    if (e->world->alpha) {
-      static _Thread_local char msg[384];
-      snprintf(msg,sizeof msg,"alpha maps require Vulkan ray queries: %s",failure);
-      return msg;
-    }
   }
-  if (e->world->alpha) return "alpha maps require Vulkan ray queries";
   Layout layout;
   const char *err=pt_layout(e,&layout);
   if (err) {

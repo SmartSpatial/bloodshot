@@ -228,18 +228,23 @@ Direct tracing loads `libvulkan.so.1` or the system `vulkan-1.dll` at runtime.
 The device needs Vulkan 1.2, a compute queue, and `VK_KHR_acceleration_structure`,
 `VK_KHR_ray_query`, `VK_KHR_buffer_device_address` and `VK_KHR_deferred_host_operations`.
 It also needs eight storage buffers per stage, filterable RGBA32F and enough
-storage range for the frame (96 bytes per pixel), geometry and lighting tables.
-For example, the 1080p frame alone needs a storage buffer of about 190 MiB.
+storage range for the frame, geometry and lighting tables. The frame takes 96
+bytes per pixel, or 192 with `denoise_passes`, which keeps diffuse and glossy
+light apart: about 190 or 380 MiB in one storage buffer at 1080p.
+With several capable GPUs the tracer prefers discrete over integrated, then the
+one with the most device memory.
 Set `BLOODSHOT_GPU_INFO=1` to see the adapter, fallback reason, cache status,
 dispatch count and number of mesh acceleration structures rebuilt.
 
 The direct path handles static triangle meshes, changing instance transforms
 between frames, visibility and reflection sets, vertex paint, GGX, metal,
-clearcoat, diffuse transmission, smooth dielectric glass, thin walls and
-emission. It supports filtered material maps, area lights, spherical or
-point sources, spotlights, directional disks, HDR environments, depth of
-field, analytic height fog, contact shadows, spatial denoising and
-`BLOODSHOT_AOV_DIR`. Each rendering thread retains mesh acceleration structures
+clearcoat, thin film, diffuse transmission and emission. Glass may be smooth,
+rough (`transmission_roughness`), nested, thin or absorbing. Alpha maps use
+linear red coverage: a positive cutoff keeps values at or above the cutoff;
+zero samples fractional coverage. It supports filtered material maps, area
+lights, spherical or point sources, spotlights, directional disks, HDR
+environments, depth of field, analytic height fog, contact shadows, spatial
+denoising and `BLOODSHOT_AOV_DIR`. Each rendering thread retains mesh acceleration structures
 and rebuilds the instance hierarchy per frame. The compute shader samples
 lights by power and area and combines light and material samples using
 multiple importance sampling. Shader execution reordering stays off.
@@ -250,16 +255,26 @@ submissions can be in flight. The tracer reads back the completed frame and
 its guides together. These bounds reduce watchdog risk on Windows; the
 execution time of a batch still depends on the GPU and scene.
 
-`auto` hands unsupported scenes to wgpu. These include shutter motion and
-deformation, temporal history, reservoir reuse, probe grids, photons,
-participating air, mist, plumes, grooms, stars, terrain, regolith, pane and
-shell optics, dispersion, rough or scattering transmission, subsurface
-scattering, fibers, fuzz, procedural detail, weathering, wetness, print and
-parallax. Auxiliary coat and occlusion maps require ordinary instances.
-On these platforms **alpha maps require direct Vulkan**. Ordinary instances
-use linear red coverage: a positive cutoff keeps values at or above the
-cutoff; zero samples fractional coverage. Unsupported combinations fail
-instead of tracing opaque surfaces. Holdouts remain unsupported.
+`auto` hands unsupported scenes to wgpu, and from there to the CPU. The direct
+path rejects these before it looks for a device:
+
+- **Geometry and motion:** shutter motion, moving instances, mesh deformation,
+  grooms, sphere clouds, terrain and regolith.
+- **Volumes:** participating air, mist, plumes, stars, `Medium3D` and glass
+  that scatters light inside.
+- **Materials:** active `MatExt` channels (masks, weave, sheer, weathering,
+  triplanar maps, `specular_aa`, `dielectric_priority`), dispersion, pane and
+  shell optics, subsurface scattering, fibers, fuzz, procedural detail, wear,
+  wetness, print, parallax and holdouts. Coat roughness and occlusion maps
+  require ordinary instances.
+- **Transport:** temporal history, reservoir reuse, probe grids, photons and
+  linear environment filtering.
+- **Output:** crop regions, light group, matte, volume, sky and transmittance
+  passes, and guide passes through clear smooth glass at `denoise_passes: 0`.
+
+Where two surfaces coincide exactly, the CPU and wgpu tracers return the draw
+that was placed first. A ray query leaves that choice to the driver, so leave a
+small gap between an object and the plane it rests on.
 
 The driver pipeline cache lives in `${XDG_CACHE_HOME:-$HOME/.cache}/bloodshot/vk-pso/`
 or `%LOCALAPPDATA%\bloodshot\vk-pso\`. Device, driver, cache UUID and shader
@@ -273,7 +288,9 @@ The build uses checked-in SPIR-V and needs no Vulkan SDK. After changing
 To exercise the driver from a POSIX shell:
 
 ```sh
-BLOODSHOT_TRACE=vulkan BLOOD_NO_VERDICT_CACHE=1 ./scripts/bloodshot test --only src/host/tests/pathtrace_vulkan_tests.blood
+BLOODSHOT_TRACE=vulkan BLOOD_NO_VERDICT_CACHE=1 ./scripts/bloodshot test \
+  --only src/host/tests/pathtrace_vulkan_tests.blood \
+  --only src/host/tests/pathtrace_vulkan_parity_tests.blood
 ```
 
 ## Standalone CLI (macOS arm64 and Linux x86_64)
