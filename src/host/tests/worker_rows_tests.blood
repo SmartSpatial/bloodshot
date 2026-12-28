@@ -112,3 +112,44 @@ test "bloodshot.gpu: the CPU CinemaGrade is byte-identical on the worker pool an
             ["$dir/grades.f32"])?
     }
 }
+
+/// argv: an empty folder that stands in for a container's /sys/fs/cgroup.
+priv const CPU_QUOTA_HARNESS: str = """
+#include "src/linux/rows.c"
+#include <sys/stat.h>
+
+static const char *root;
+static bool put(const char *name, const char *text) {
+  char path[256];
+  snprintf(path, sizeof path, "%s/%s", root, name);
+  FILE *f = fopen(path, "w");
+  return f && fputs(text, f) >= 0 && !fclose(f);
+}
+
+int main(int argc, char **argv) {
+  char cpu[256];
+  root = argv[argc - 1];
+  snprintf(cpu, sizeof cpu, "%s/cpu", root);
+  if (quota_cpus(root) || mkdir(cpu, 0700)) return 1;
+  // cgroup v1: -1 is no limit.
+  if (!put("cpu/cpu.cfs_period_us", "100000") || !put("cpu/cpu.cfs_quota_us", "-1") || quota_cpus(root)) return 2;
+  if (!put("cpu/cpu.cfs_quota_us", "400000") || quota_cpus(root) != 4) return 3;
+  // cgroup v2, parts of a CPU rounded up.
+  if (!put("cpu.max", "800000 100000") || quota_cpus(root) != 8) return 4;
+  if (!put("cpu.max", "150000 100000") || quota_cpus(root) != 2) return 5;
+  if (!put("cpu.max", "50000 100000") || quota_cpus(root) != 1) return 6;
+  if (!put("cpu/cpu.cfs_quota_us", "-1") || !put("cpu.max", "max 100000") || quota_cpus(root)) return 7;
+  return 0;
+}
+"""
+
+test "bloodshot.gpu: a container's cgroup quota bounds the Linux worker team" {
+    if std.os.target_os() != 0u8 { return }
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let (pid, nonce) = std.sys.Fs.temp_seed("cpu-quota")
+        let dir = "target/cpu-quota-${pid}-${nonce}"
+        defer { std.sys.Fs.remove_tree(dir) ?? () }
+        std.sys.Fs.make_dir_all("$dir/cgroup")?
+        run_harness(dir, CPU_QUOTA_HARNESS, [], ["$dir/cgroup"])?
+    }
+}
