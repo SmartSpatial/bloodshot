@@ -208,7 +208,8 @@ source target/win/env.sh
   sequences. This is the CPU reference path shared with Linux. The proof checks
   ZIP/HALF under a Unicode path, shuffled resident seeks, byte-exact
   preview/export and a shuttered title.
-- **Film grade.** A hardware GPU develops it; `BLOODSHOT_GPU_GRADE=0` keeps it on the CPU.
+- **Film grade.** A hardware GPU develops it on Vulkan, or on D3D12 with DXC. `BLOODSHOT_GPU_GRADE=0`
+  keeps it on the CPU; `1` also runs it on the GPU without DXC.
 - **Readback and path length.** The UI hands off BGRA through CPU readback, so a
   shutter sample includes an upload. Keep the checkout path short on machines
   without system long-path support.

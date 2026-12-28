@@ -94,7 +94,7 @@ static Grade *open_grade(Grade **slot) {
     const Compute *probe=bs_compute();
     const char *want=getenv("BLOODSHOT_GPU_GRADE");
     const char *why=want && !strcmp(want,"0") ? "BLOODSHOT_GPU_GRADE=0" : !probe->device ? "no compute device" :
-        probe->software && !(want && !strcmp(want,"1")) ? "software adapter" : NULL;
+        probe->software && !(want && !strcmp(want,"1")) ? "software adapter, or D3D12 without DXC" : NULL;
     s->off=why!=NULL;
     if (getenv("BLOODSHOT_GPU_INFO"))
       fprintf(stderr,"grade: on the %s%s%s%s\n",why ? "CPU" : "GPU",why ? " (" : "",why ? why : "",why ? ")" : "");
