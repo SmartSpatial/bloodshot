@@ -50,7 +50,7 @@ linux() {
   pack() { tar -czf "$archive" --owner=0 --group=0 -C "$dir" .; }
   start() { env -i HOME="$tmp" PATH="$dir:/usr/bin:/bin" "$@"; }
   # Mesa's software Vulkan driver runs this. GitHub's Windows runners may have none.
-  start bloodshot demo celadon --still "$tmp/cup.png" --at f57
+  start BLOODSHOT_SPP=1 bloodshot demo celadon --still "$tmp/cup.png" --at f57
 }
 
 windows() {

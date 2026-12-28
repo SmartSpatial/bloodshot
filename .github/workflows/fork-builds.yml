@@ -1,0 +1,110 @@
+# Linux and Windows builds for this fork's agents, with the patched wgpu-native. Each push to dev
+# becomes one GitHub release, which .github/fork/fetch.sh and fetch.ps1 install. See docs/fork.md.
+name: fork builds
+
+on:
+  push:
+    branches: [dev]
+    paths-ignore: ["docs/**", "**/*.md"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One run at a time, so that the latest release is also the newest commit.
+concurrency:
+  group: fork-builds
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  VERSION: 0.0.0-rtx-${{ github.run_number }}
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    # Its glibc 2.36 is what our Linux machines have. A build from Ubuntu 24.04 needs 2.39.
+    container: debian:12
+    timeout-minutes: 90
+    steps:
+      - name: Install build tools and libraries
+        run: |
+          apt-get -o Acquire::Retries=3 update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y -qq --no-install-recommends \
+            ca-certificates curl git unzip xz-utils pkg-config gcc clang-19 patchelf libvulkan1 mesa-vulkan-drivers \
+            libwayland-dev libxkbcommon-dev libx11-dev libxcb1-dev libxcb-randr0-dev libdbus-1-dev \
+            libfribidi-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev \
+            libpng-dev libcairo2-dev libexif-dev libglu1-mesa-dev libicu-dev zlib1g-dev
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/wgpu-rays
+          key: wgpu-rays-linux-${{ hashFiles('scripts/build-wgpu-native.sh', 'scripts/patches/wgpu-*.patch') }}
+      - name: Package and start it
+        run: bash .github/fork/package.sh "$VERSION" "$GITHUB_SHA" out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: linux-x64
+          path: out
+          if-no-files-found: error
+          retention-days: 1
+
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      - name: Keep LF line endings
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/win/downloads/wgpu-rays
+          key: wgpu-rays-windows-${{ hashFiles('scripts/build-wgpu-native.sh', 'scripts/patches/wgpu-*.patch') }}
+      - name: Set up the toolchain, wgpu-native and FFmpeg
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/windows-setup.ps1 -RayQuery -FfmpegLicense lgpl
+      - name: Package and start it
+        run: bash .github/fork/package.sh "$VERSION" "$GITHUB_SHA" out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows-x64
+          path: out
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: [linux, windows]
+    if: github.ref == 'refs/heads/dev'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          path: out
+          merge-multiple: true
+      - name: Publish one release
+        working-directory: out
+        run: |
+          echo "$GITHUB_SHA" > COMMIT
+          sha256sum COMMIT "bloodshot-$VERSION-linux-x64.tar.gz" "bloodshot-$VERSION-windows-x64.zip" > SHA256SUMS
+          gh release create "$VERSION" --target "$GITHUB_SHA" --latest --title "$VERSION" \
+            --notes "Built from $GITHUB_SHA. See docs/fork.md." SHA256SUMS COMMIT bloodshot-*
+      - name: Keep the newest 10 builds
+        run: |
+          gh release list --limit 100 --json tagName --jq '.[].tagName | select(startswith("0.0.0-rtx-"))' |
+            sort -t- -k3,3nr | tail -n +11 | while read -r tag; do
+            gh release delete "$tag" --cleanup-tag --yes
+          done
