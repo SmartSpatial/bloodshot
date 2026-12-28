@@ -460,8 +460,8 @@ static const char *trace(Compute *g,TraceBuffers *b,unsigned key,Exposure *e,con
   free(out); free(batch);
   return err;
 }
-// Backend, adapter and reason of the last exposure on this thread, one per line. An empty backend
-// means that wgpu was asked for by name and refused the scene.
+// Backend, adapter and fallback reason of the last exposure on this thread, one per line. The backend
+// is empty when nothing rendered; a reason then means that wgpu, asked for by name, refused the scene.
 static _Thread_local char last_backend[BS_ERROR_CAP];
 static void note_backend(const char *backend,const char *adapter,const char *reason,const char *detail) {
   snprintf(last_backend,sizeof last_backend,"%s\n%s\n%s%s%s",backend,adapter,reason,detail[0] ? ": " : "",detail);
@@ -488,8 +488,11 @@ static void note_cpu_fallback(const char *reason,const char *detail) {
 const char *pt_gpu(Scene *s,Exposure *e,bool *active) {
   const char *mode=getenv("BLOODSHOT_TRACE");
   *active=false;
-  note_backend("cpu","","","");
-  if (mode && !strcmp(mode,"cpu")) return NULL;
+  note_backend("","","","");
+  if (mode && !strcmp(mode,"cpu")) {
+    note_backend("cpu","","","");
+    return NULL;
+  }
   bool force=mode && !strcmp(mode,"wgpu");
   if (mode && !force && strcmp(mode,"auto")) return "BLOODSHOT_TRACE must be auto, cpu or wgpu";
   Layout layout;

@@ -95,6 +95,8 @@ priv struct TraceBenchCompareRow {
 priv struct TraceBenchCompare {
     priv before_backend: str
     priv after_backend: str
+    priv before_adapter: Option<str>
+    priv after_adapter: Option<str>
     priv rows: Vec<TraceBenchCompareRow>
     priv warnings: Vec<str>
     priv median_ms_pct: Option<f64>
@@ -380,23 +382,25 @@ priv fn TraceBenchConfig.run_scene(
         .Some(scan_flicker_rgba(display_frames.view_of(), cfg.width, cfg.height, FlickerScanOptions {}).shimmer_mean)
     } else { .None }
     let ms_per_frame = TraceBenchConfig.median_f64(times_ms.view_of()) ?? 0.0
-    let backend = read_trace_bench_backend()
+    let ran = read_trace_bench_backend()
+    let .Some(backend) = ran.name else { fail err(ErrorKind.Host, "trace_benchmark: the host reported no backend for this scene") }
     TraceBenchSceneReport {
-        scene: trace_bench_scene_name(scene), backend: backend.name, adapter: backend.adapter,
-        fallback: backend.reason, spp, frames: cfg.frames,
+        scene: trace_bench_scene_name(scene), backend, adapter: ran.adapter,
+        fallback: ran.reason, spp, frames: cfg.frames,
         ms_per_frame, rmse_raw, rmse_corrected, luma_rmse_corrected, ref_noise_rmse,
         bias_pct, shimmer_mean, nonfinite_pixels: nonfinite,
     }
 }
 
 priv fn TraceBenchConfig.run(cfg: TraceBenchConfig) -> TraceBenchReport
-    needs { Host, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Error } {
+    needs { Host, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { Error } {
     let rows: Vec<TraceBenchSceneReport> = Vec.with_capacity(cfg.scenes.len())
     let refused: Vec<TraceBenchRefusal> = []
     for i in 0..cfg.scenes.len() {
         try { rows.push(cfg.run_scene(cfg.scenes[i])?) } catch {
             Error { kind, detail } => {
                 let .Some(reason) = trace_bench_refusal(detail) else { fail err(kind, detail) }
+                std.sys.Stdio.eprintln("trace_benchmark: skipped ${trace_bench_scene_name(cfg.scenes[i])} ($reason)")
                 refused.push(TraceBenchRefusal { scene: trace_bench_scene_name(cfg.scenes[i]), reason })
             }
         }
@@ -418,9 +422,7 @@ priv fn TraceBenchReport.format_markdown(rep: TraceBenchReport) -> str {
     let o: str = "trace_benchmark: backend=${rep.backend} size=${rep.width}x${rep.height} frames=${rep.frames} seed=${rep.seed}"
     if rep.budget_ms is .Some(b) { o.push(" budget_ms=${format_diff_num(b, 2u32)}") }
     if rep.ref_spp is .Some(r) { o.push(" ref_spp=$r") }
-    for i in 0..rep.scenes.len() {
-        if rep.scenes[i].adapter is .Some(a) { o.push("\nadapter: $a"); break }
-    }
+    if trace_bench_adapter(rep.scenes) is .Some(a) { o.push("\nadapter: $a") }
     o.push("\n\n")
     o.push("| scene | backend | spp | ms/frame | rmse_raw | rmse_corrected | luma_rmse_corr | bias_pct | shimmer_mean | nonfinite |\n")
     o.push("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|\n")
@@ -459,6 +461,7 @@ priv fn TraceBenchCompare.build(before: TraceBenchReport, after: TraceBenchRepor
     let rmse_pcts: Vec<f64> = []
     let shim_pcts: Vec<f64> = []
     let bias_pcts: Vec<f64> = []
+    let other_device = false
     for i in 0..before.scenes.len() {
         let b = before.scenes[i]
         let found: Option<u64> = .None
@@ -473,14 +476,21 @@ priv fn TraceBenchCompare.build(before: TraceBenchReport, after: TraceBenchRepor
         TraceBenchCompare.push_pct(mut shim_pcts, pareto.shimmer_mean)
         TraceBenchCompare.push_pct(mut bias_pcts, pareto.bias_pct)
         if trace_bench_fallback_warning(b, a) is .Some(w) { warnings.push(w) }
+        if b.backend == a.backend && b.adapter is .Some(x) && a.adapter is .Some(y) && x != y { other_device = true }
         rows.push(TraceBenchCompareRow {
             scene: b.scene.clone(), before_backend: b.backend.clone(), after_backend: a.backend.clone(),
             before_spp: b.spp, after_spp: a.spp, pareto,
         })
     }
     if rows.is_empty() { fail err(ErrorKind.Cli, "trace_benchmark --compare: no matching scenes between reports") }
+    let before_adapter = trace_bench_adapter(before.scenes)
+    let after_adapter = trace_bench_adapter(after.scenes)
+    if other_device { warnings.push("the same backend ran on two adapters: ${before_adapter ?? "-"} and ${after_adapter ?? "-"}") }
+    trace_bench_missing_warnings(mut warnings, "before", before, after)
+    trace_bench_missing_warnings(mut warnings, "after", after, before)
     TraceBenchCompare {
         before_backend: before.backend.clone(), after_backend: after.backend.clone(),
+        before_adapter, after_adapter,
         rows: move rows, warnings: move warnings,
         median_ms_pct: TraceBenchConfig.median_f64(ms_pcts.view_of()),
         median_rmse_pct: TraceBenchConfig.median_f64(rmse_pcts.view_of()),
@@ -504,7 +514,8 @@ priv fn TraceBenchCompare.fmt_cell(m: Option<ParetoMetric>, decimals: u32) -> st
 }
 
 priv fn TraceBenchCompare.format_markdown(cmp: TraceBenchCompare) -> str {
-    let o: str = "trace_benchmark compare: ${cmp.before_backend} -> ${cmp.after_backend} (${cmp.rows.len()} scenes)\n\n"
+    let o: str = "trace_benchmark compare: ${cmp.before_backend} -> ${cmp.after_backend} (${cmp.rows.len()} scenes)\n"
+    o.push("adapter: ${cmp.before_adapter ?? "-"} -> ${cmp.after_adapter ?? "-"}\n\n")
     o.push("| scene | backend | spp | ms/frame | rmse_corrected | shimmer_mean | bias_pct | verdict |\n")
     o.push("|---|---|---:|---:|---:|---:|---:|---|\n")
     for i in 0..cmp.rows.len() {
@@ -536,6 +547,8 @@ priv fn TraceBenchCompare.format_json(cmp: TraceBenchCompare) -> str {
     let o: str = "{"
     o.push("\"before_backend\":${std.json.encode(cmp.before_backend)},")
     o.push("\"after_backend\":${std.json.encode(cmp.after_backend)},")
+    o.push("\"before_adapter\":${std.json.encode(cmp.before_adapter)},")
+    o.push("\"after_adapter\":${std.json.encode(cmp.after_adapter)},")
     o.push("\"warnings\":${std.json.encode(cmp.warnings)},")
     o.push("\"median_pct_change\":{")
     o.push("\"ms_per_frame\":${TraceBenchCompare.opt_json(cmp.median_ms_pct)},")

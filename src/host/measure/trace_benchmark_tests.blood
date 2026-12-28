@@ -108,13 +108,14 @@ test "trace_benchmark: smoke run, A/B EXR ref-dir cache reload, budget-ms, and c
         assert rep1.scenes.len() == 3
         assert rep1.width == 16u32 && rep1.height == 12u32 && rep1.frames == 3u32
         let os = std.os.target_os()
+        let on_purpose = os == 1u8 || std.sys.Env.var("BLOODSHOT_TRACE") is .Some(mode) && mode == "cpu"
         assert rep1.refused.is_none()
         for i in 0..rep1.scenes.len() {
             let r = rep1.scenes[i]
             assert r.spp == 2u32 && r.nonfinite_pixels == 0
-            // The renderer that ran, never the request: the CPU has no adapter, a GPU always has one.
+            // The renderer that ran, never the request: the CPU has no adapter and, unless asked for, a reason.
             assert r.backend == (if os == 1u8 { "metalrt" } else if r.adapter.is_some() { "wgpu" } else { "cpu" })
-            assert r.fallback.is_none() || r.backend == "cpu"
+            assert r.fallback.is_some() == (r.backend == "cpu" && !on_purpose)
             assert r.ms_per_frame > 0.0 && std.f64.is_finite(r.ms_per_frame)
             assert r.rmse_raw is .Some(rr) && std.f64.is_finite(rr) && rr >= 0.0
             assert r.rmse_corrected is .Some(rc) && std.f64.is_finite(rc) && rc >= 0.0
@@ -269,16 +270,32 @@ test "trace_benchmark: compare loads older reports and warns about hidden or one
         let (_, js_fell, _) = capture_trace_bench(["--compare", "$root/fell.json", "$root/gpu.json", "--json"])
         assert js_fell.contains("\"warnings\":[\"matte_room: cpu against wgpu (before fell back: $why)\"]")
         assert std.json.decode<std.json.Value>(js_fell)?.get("scenes")?.at(0)?.get("after_backend")? is .Str { .. }
-        // Backends chosen on purpose, and two CPU runs, compare without a warning.
-        for other in ["$root/gpu.json", "$root/fell.json"] {
-            let (rc, md, _) = capture_trace_bench(["--compare", "$root/cpu.json", other.clone()])
-            assert rc == 0u8 && !md.contains("Warning")
-        }
+        // Backends chosen on purpose compare without a warning; a fallback beside a CPU baseline does not.
+        let (_, md_cpu, _) = capture_trace_bench(["--compare", "$root/cpu.json", "$root/gpu.json"])
+        assert md_cpu.contains("adapter: - -> GPU\n") && !md_cpu.contains("Warning")
+        let (_, md_both, _) = capture_trace_bench(["--compare", "$root/cpu.json", "$root/fell.json"])
+        assert md_both.contains("Warning: matte_room: cpu against cpu (after fell back: $why)")
+
+        // A second adapter under the same backend, and scenes that only one report has.
+        let refused: Vec<TraceBenchRefusal> = [TraceBenchRefusal { scene: "sphere_cloud", reason: "no" }]
+        let soft = TraceBenchSceneReport { adapter: .Some("llvmpipe"), ..on_gpu.clone() }
+        let extra = TraceBenchSceneReport { scene: "sky_sun", ..soft.clone() }
+        let partial = TraceBenchReport { backend: "wgpu", scenes: [soft, extra], refused: .Some(refused.clone()), ..old.clone() }
+        write_text_file("$root/partial.json", std.json.encode(partial))?
+        let (rc_part, js_part, _) = capture_trace_bench(["--compare", "$root/gpu.json", "$root/partial.json", "--json"])
+        assert rc_part == 0u8 && js_part.contains("\"before_adapter\":\"GPU\",\"after_adapter\":\"llvmpipe\"")
+        assert js_part.contains("\"warnings\":[\"the same backend ran on two adapters: GPU and llvmpipe\",\"not compared, missing from before: sky_sun\",\"sphere_cloud: not compared, after refused it (no)\"]")
 
         assert trace_bench_backends([on_gpu.clone(), fell.clone(), on_gpu.clone()]) == "wgpu+cpu"
-        let refused: Vec<TraceBenchRefusal> = [TraceBenchRefusal { scene: "sphere_cloud", reason: "no" }]
         let notes = trace_bench_notes(TraceBenchReport { scenes: [on_gpu, fell], refused: .Some(move refused), ..old })
         assert notes == "\nFallback: matte_room ran on cpu ($why)\nRefused: sphere_cloud (no)\n"
+
+        // A driver error spans lines; its cause comes last.
+        let ran = parse_trace_bench_backend("cpu\n\nno hardware GPU adapter: Validation Error\n\nCaused by:\n  no driver")
+        assert ran.name is .Some(name) && name == "cpu" && ran.adapter.is_none()
+        assert ran.reason is .Some(cause) && cause == "no hardware GPU adapter: Validation Error Caused by: no driver"
+        let none = parse_trace_bench_backend("")
+        assert none.name.is_none() && none.adapter.is_none() && none.reason.is_none()
     }
 }
 
@@ -310,5 +327,26 @@ test "trace_benchmark: a scene that falls back is reported as cpu with its reaso
         } else {
             assert rep.scenes[0].fallback.is_none() && rep.scenes[1].fallback.is_none()
         }
+    }
+}
+
+// Needs a GPU: without one, matte_room has no renderer either.
+test "trace_benchmark: BLOODSHOT_TRACE=wgpu skips a refused scene and renders the others" {
+    if std.os.target_os() != 0u8 { return }
+    provide { std.sys.Stdio.Capture, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, Host } {
+        let (rc, out, err) = capture_trace_bench([
+            "--scenes", "sphere_cloud,matte_room", "--width", "16", "--height", "12", "--spp", "1", "--frames", "1", "--json",
+        ])
+        if std.sys.Env.var("BLOODSHOT_WGPU_FB_ROLE").is_none() {
+            if read_trace_bench_backend().name is .Some(name) && name == "wgpu" {
+                let _ = fallback_spawn(std.sys.Process.self_path()?, "gpu", "wgpu")?
+            }
+            return
+        }
+        assert rc == 0u8 && err.contains("trace_benchmark: skipped sphere_cloud (Scene3D SphereCloud3D is unsupported on wgpu)")
+        let rep = decode_trace_bench_report(out, "wgpu")?
+        assert rep.backend == "wgpu" && rep.scenes.len() == 1 && rep.scenes[0].scene == "matte_room"
+        assert rep.scenes[0].adapter.is_some() && rep.scenes[0].fallback.is_none()
+        assert rep.refused is .Some(refused) && refused.len() == 1 && refused[0].scene == "sphere_cloud"
     }
 }
