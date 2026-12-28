@@ -421,7 +421,8 @@ test "bloodshot.avbd: scaled offset-crown velvet drape holds low 2-to-4s max ver
         std.sys.Stdio.eprintln("avbd_crown16: drift_2_4=${max_drift} rms=${m.rms_v} max_v=${m.max_v} pen=${m.max_pen}")
     }
     assert w.all_finite()
-    assert max_drift < 0.002
+    assert max_drift < 0.0005
+    assert m.rms_v < 0.001 && m.max_v < 0.001
     assert m.max_pen < 5.0e-4
 }
 
@@ -514,4 +515,121 @@ test "bloodshot.avbd: 2-run replay and checkpoint/resume are 100% bit-identical"
     let (b1, b2, b3) = (w1.encode_state(), w2.encode_state(), w3.encode_state())
     assert b1.len() == b2.len() && b1.len() == b3.len()
     for i in 0..b1.len() { assert b1[i] == b2[i] && b1[i] == b3[i] }
+}
+test "bloodshot.avbd: rigid-mode deformation damping preserves translation and spin" {
+    let w = AvbdWorld.new(AvbdConfig {
+        gravity: v3(0.0, 0.0, 0.0), substeps: 8, iterations: 8,
+        damping: 0.02, air_density: 0.0, self_collision: false,
+    })
+    let body = w.push_cloth(AvbdClothSpec {
+        shape: .Grid { spec: ClothGridSpec {
+            center: v3(0.0, 0.0, 0.0), width: 0.20, depth: 0.20, cols: 4, rows: 4,
+        } },
+        material: ClothMaterial.velvet(),
+    })
+    let omega_y: f64 = 2.0
+    let ly0: f64 = 0.0
+    for i in 0..w.pos.len() {
+        let p = w.pos[i]
+        let v = space3d.Vec3.new(1.0 + omega_y * p.z, -0.5, -omega_y * p.x)
+        w.vel[i] = v; w.prev_vel[i] = v
+        ly0 += w.mass[i] * (p.z * v.x - p.x * v.z)
+    }
+    for _ in 0..30u32 { let _ = w.step(1.0 / 60.0) }
+    assert w.all_finite()
+    let com = w.body_com(body)
+    let ly1: f64 = 0.0
+    for i in 0..w.pos.len() {
+        let r = w.pos[i].sub(com); let v = w.vel[i]
+        ly1 += w.mass[i] * (r.z * v.x - r.x * v.z)
+    }
+    let expected = std.f64.exp(-0.02 * 0.5)
+    assert std.f64.abs(com.x - 0.4975) < 0.002 && std.f64.abs(com.y + 0.24875) < 0.002
+    assert std.f64.abs(ly1 / ly0 - expected) < 0.02
+}
+
+test "bloodshot.avbd: flat-floor 2HB hemmed velvet settles without dual inflation or sleep" {
+    // damping = 0.0 disables both deformation damping and rest-sleep so this
+    // directly verifies the 2HB slider stiffness and ALM normal-dual equilibrium.
+    let w = AvbdWorld.new(AvbdConfig {
+        substeps: 16, iterations: 4, damping: 0.0, air_density: 0.0, self_collision: false,
+    })
+    let _ = w.push_collider(XpbdCollider {
+        shape: .Plane { normal: v3(0.0, 1.0, 0.0), offset: 0.0 }, friction: 0.58, static_friction: 0.58,
+    })
+    let body = w.push_cloth(AvbdClothSpec {
+        shape: .Grid { spec: ClothGridSpec {
+            center: v3(0.0, 0.03, 0.0), width: 0.0504, depth: 0.0504, cols: 8, rows: 8,
+        } },
+        material: ClothMaterial { thickness: 0.002, ..ClothMaterial.velvet() },
+        hem: .Some(ClothHemSpec { width: 0.012, mass_scale: 2.0, bend_scale: 0.25 }),
+    })
+    for _ in 0..45u32 { let _ = w.step(1.0 / 60.0) }
+    assert w.all_finite()
+    let m = w.measure(body)
+    let max_ratio: f64 = 0.0
+    for i in 0..w.pos.len() {
+        let mg = w.mass[i] * 9.81
+        if mg > 0.0 {
+            let r = (-w.solid_duals[i].lam_n) / mg
+            if r > max_ratio { max_ratio = r }
+        }
+    }
+    assert m.max_v < 0.001
+    assert max_ratio < 2.0
+}
+
+test "bloodshot.avbd: 2-layer curved linen and silk on sphere stays crossing-free" {
+    let w = AvbdWorld.new(AvbdConfig {
+        substeps: 6, iterations: 6, damping: 0.05, air_density: 1.225, self_collision: true,
+    })
+    let _ = w.push_collider(XpbdCollider {
+        shape: .Plane { normal: v3(0.0, 1.0, 0.0), offset: 0.0 }, friction: 0.55, static_friction: 0.65,
+    })
+    let _ = w.push_collider(XpbdCollider {
+        shape: .Sphere { radius: 0.08 }, pos: v3(0.0, -0.02, 0.0), friction: 0.50, static_friction: 0.60,
+    })
+    let bot = w.push_cloth(AvbdClothSpec {
+        shape: .Grid { spec: ClothGridSpec {
+            center: v3(0.0, 0.068, 0.0), width: 0.20, depth: 0.20, cols: 8, rows: 8,
+        } },
+        material: ClothMaterial.linen(),
+    })
+    let top = w.push_cloth(AvbdClothSpec {
+        shape: .Grid { spec: ClothGridSpec {
+            center: v3(0.004, 0.078, -0.004), width: 0.14, depth: 0.14, cols: 6, rows: 6,
+        } },
+        material: ClothMaterial.silk(),
+    })
+    let (warm_allocs, saw_self) = (0u64, false)
+    for f in 0..45u32 {
+        let a0 = std.perf.heap_allocs()
+        let st = w.step(1.0 / 60.0)
+        if st.self_contacts > 0u32 { saw_self = true }
+        if f >= 30u32 { warm_allocs += std.perf.heap_allocs() - a0 }
+    }
+    assert w.all_finite() && saw_self && warm_allocs == 0
+    let (crossings, min_gap) = (0u64, 1.0f64)
+    for i in top.first_vertex.to_u64()..(top.first_vertex + top.vertex_count).to_u64() {
+        let pt = w.pos[i]
+        let (best_d, best_s) = (1.0f64, 1.0f64)
+        for ti in 0..w.tris.len() {
+            let t = w.tris[ti]
+            if t.body != bot.id { continue }
+            let (pa, pb, pc) = (w.pos[t.a.to_u64()], w.pos[t.b.to_u64()], w.pos[t.c.to_u64()])
+            let (ba, bb, bc) = closest_bary_origin_f64(pa.sub(pt), pb.sub(pt), pc.sub(pt))
+            let q = f64vec_add_scaled(f64vec_add_scaled(pa.scaled(ba), pb, bb), pc, bc)
+            let dv = pt.sub(q)
+            let d = f64vec_len(dv)
+            if d < best_d {
+                best_d = d
+                let tn = f64vec_unit_or(pb.sub(pa).cross(pc.sub(pa)), space3d.Vec3.new(0.0, 1.0, 0.0))
+                let tn_up = if tn.y >= 0.0 { tn } else { tn.scaled(-1.0) }
+                best_s = dv.dot(tn_up)
+            }
+        }
+        if best_d < min_gap { min_gap = best_d }
+        if best_s < 0.0 { crossings += 1 }
+    }
+    assert crossings == 0 && min_gap > 0.0025
 }

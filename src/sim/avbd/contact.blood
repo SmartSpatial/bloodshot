@@ -139,6 +139,54 @@ priv fn accum_coulomb_dual(
     true
 }
 
+/// Exact `f64` barycentric coordinates of the closest point on triangle `(a, b, c)` to the origin
+/// (Ericson, Real-Time Collision Detection §5.1.5) to avoid `f32` jitter on resting curved crowns.
+priv fn closest_bary_origin_f64(a: space3d.Vec3, b: space3d.Vec3, c: space3d.Vec3) -> (f64, f64, f64) {
+    let ab = b.sub(a)
+    let ac = c.sub(a)
+    let ap = a.scaled(-1.0)
+    let d1 = ab.dot(ap)
+    let d2 = ac.dot(ap)
+    if d1 <= 0.0 && d2 <= 0.0 { return (1.0, 0.0, 0.0) }
+    let bp = b.scaled(-1.0)
+    let d3 = ab.dot(bp)
+    let d4 = ac.dot(bp)
+    if d3 >= 0.0 && d4 <= d3 { return (0.0, 1.0, 0.0) }
+    let vc = d1 * d4 - d3 * d2
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        let den = d1 - d3
+        let v = if den > 1.0e-30 { d1 / den } else { 0.0 }
+        return (1.0 - v, v, 0.0)
+    }
+    let cp = c.scaled(-1.0)
+    let d5 = ab.dot(cp)
+    let d6 = ac.dot(cp)
+    if d6 >= 0.0 && d5 <= d6 { return (0.0, 0.0, 1.0) }
+    let vb = d5 * d2 - d1 * d6
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        let den = d2 - d6
+        let w = if den > 1.0e-30 { d2 / den } else { 0.0 }
+        return (1.0 - w, 0.0, w)
+    }
+    let va = d3 * d6 - d5 * d4
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        let den = (d4 - d3) + (d5 - d6)
+        let w = if den > 1.0e-30 { (d4 - d3) / den } else { 0.0 }
+        return (0.0, 1.0 - w, w)
+    }
+    let sum = va + vb + vc
+    if !(sum > 1.0e-30) || !std.f64.is_finite(sum) { return (1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0) }
+    let inv = 1.0 / sum
+    let v = vb * inv
+    let w = vc * inv
+    (1.0 - v - w, v, w)
+}
+
+@inline
+priv fn tri_solid_key(ci: u32, ti: u64, sub_slot: u32) -> u64 {
+    (ci.to_u64() << 36) | ((ti & 0xFFFF_FFFFu64) << 4) | (sub_slot.to_u64() & 0xFu64)
+}
+
 /// Update ALM normal and Coulomb-cone tangential dual variables and ramp penalties.
 @inline
 priv fn step_coulomb_dual(
@@ -168,7 +216,7 @@ priv fn step_coulomb_dual(
 }
 
 priv fn AvbdWorld.try_push_tri_contact(
-    w: AvbdWorld, mut sc: AvbdScratch, ci: u32, t: AvbdTri,
+    w: AvbdWorld, mut sc: AvbdScratch, ci: u32, key: u64, t: AvbdTri,
     ba: f64, bb: f64, bc: f64, min_vd: f64, margin: f64, inv_h2: f64,
 ) {
     if ba > 0.999 || bb > 0.999 || bc > 0.999 { return }
@@ -182,15 +230,16 @@ priv fn AvbdWorld.try_push_tri_contact(
     let mu_d = std.f64.sqrt(sc.frames[ci_u].fd * pf)
     let mu_s = std.f64.max(std.f64.sqrt(sc.frames[ci_u].fs * pf), mu_d)
     let m_eff = (w.rest_mass[ia] + w.rest_mass[ib] + w.rest_mass[ic]) / 3.0
-    let k_init = std.f64.clamp(std.f64.max(AVBD_K_MIN, 400.0 * m_eff * inv_h2), AVBD_K_MIN, AVBD_K_MAX)
+    let k_init = std.f64.clamp(std.f64.max(AVBD_K_MIN, 20.0 * m_eff * inv_h2), AVBD_K_MIN, AVBD_K_MAX)
     sc.tri_contacts.push(AvbdTriContact {
         a: t.a, b: t.b, c: t.c, ci, ba, bb, bc, radius: rad, mu_d, mu_s,
     })
+    sc.tri_contact_keys.push(key)
     sc.tri_contact_duals.push(AvbdSolidDual { k_n: k_init, lam_n: 0.0, k_t: k_init, lam_t: f64vec_zero() })
 }
 
 priv fn AvbdWorld.collect_tri_box(
-    w: AvbdWorld, mut sc: AvbdScratch, ci: u32, t: AvbdTri,
+    w: AvbdWorld, mut sc: AvbdScratch, ci: u32, ti: u64, t: AvbdTri,
     la: V3, lb: V3, lc: V3, half: V3, pad: f32,
     min_vd: f64, margin: f64, inv_h2: f64,
 ) {
@@ -210,7 +259,7 @@ priv fn AvbdWorld.collect_tri_box(
         let (ba, bb, bc) = if ei == 0u32 { (1.0 - s, s, 0.0f64) }
             else if ei == 1u32 { (0.0f64, 1.0 - s, s) }
             else { (s, 0.0f64, 1.0 - s) }
-        w.try_push_tri_contact(mut sc, ci, t, ba, bb, bc, min_vd, margin, inv_h2)
+        w.try_push_tri_contact(mut sc, ci, tri_solid_key(ci, ti, ei), t, ba, bb, bc, min_vd, margin, inv_h2)
     }
     let min_x = std.num.min<f32>(la.x, std.num.min<f32>(lb.x, lc.x)) - pad
     let max_x = std.num.max<f32>(la.x, std.num.max<f32>(lb.x, lc.x)) + pad
@@ -224,7 +273,7 @@ priv fn AvbdWorld.collect_tri_box(
         let cz = if (mask & 4u32) == 0u32 { -hz } else { hz }
         if cx < min_x || cx > max_x || cy < min_y || cy > max_y || cz < min_z || cz > max_z { continue }
         let (ba, bb, bc) = closest_bary_on_triangle(la, lb, lc, v3(cx, cy, cz))
-        w.try_push_tri_contact(mut sc, ci, t, ba.to_f64(), bb.to_f64(), bc.to_f64(), min_vd, margin, inv_h2)
+        w.try_push_tri_contact(mut sc, ci, tri_solid_key(ci, ti, 3u32 + mask), t, ba.to_f64(), bb.to_f64(), bc.to_f64(), min_vd, margin, inv_h2)
     }
 }
 
@@ -237,9 +286,10 @@ priv fn AvbdWorld.collect_tri_solid_for(
         let t = w.tris[ti]
         let (ia, ib, ic) = (t.a.to_u64(), t.b.to_u64(), t.c.to_u64())
         if !(w.mass[ia] > 0.0 || w.mass[ib] > 0.0 || w.mass[ic] > 0.0) { continue }
-        let la = f64vec_to_v3(solid_to_local(sc.frames[ci_u], w.pos[ia]))
-        let lb = f64vec_to_v3(solid_to_local(sc.frames[ci_u], w.pos[ib]))
-        let lc = f64vec_to_v3(solid_to_local(sc.frames[ci_u], w.pos[ic]))
+        let lad = solid_to_local(sc.frames[ci_u], w.pos[ia])
+        let lbd = solid_to_local(sc.frames[ci_u], w.pos[ib])
+        let lcd = solid_to_local(sc.frames[ci_u], w.pos[ic])
+        let (la, lb, lc) = (f64vec_to_v3(lad), f64vec_to_v3(lbd), f64vec_to_v3(lcd))
         let max_r = std.f64.max(w.radius[ia], std.f64.max(w.radius[ib], w.radius[ic]))
         let pad = (max_r + margin).to_f32()
         if !triangle_overlaps_aabb(la, lb, lc, ext, pad) { continue }
@@ -249,23 +299,23 @@ priv fn AvbdWorld.collect_tri_solid_for(
         let min_vd = std.f64.min(da, std.f64.min(db, dc))
         match shape {
             .Sphere { .. } => {
-                let (ba, bb, bc) = closest_bary_on_triangle(la, lb, lc, v3(0.0, 0.0, 0.0))
-                w.try_push_tri_contact(mut sc, ci, t, ba.to_f64(), bb.to_f64(), bc.to_f64(), min_vd, margin, inv_h2)
+                let (ba, bb, bc) = closest_bary_origin_f64(lad, lbd, lcd)
+                w.try_push_tri_contact(mut sc, ci, tri_solid_key(ci, ti, 0u32), t, ba, bb, bc, min_vd, margin, inv_h2)
             }
             .Capsule { half_height, .. } | .Cylinder { half_height, .. } => {
                 let hh = std.num.max<f32>(half_height, 0.0)
                 let cy = clamp_f32((la.y + lb.y + lc.y) / 3.0, -hh, hh)
                 let (ba, bb, bc) = closest_bary_on_triangle(la, lb, lc, v3(0.0, cy, 0.0))
-                w.try_push_tri_contact(mut sc, ci, t, ba.to_f64(), bb.to_f64(), bc.to_f64(), min_vd, margin, inv_h2)
+                w.try_push_tri_contact(mut sc, ci, tri_solid_key(ci, ti, 0u32), t, ba.to_f64(), bb.to_f64(), bc.to_f64(), min_vd, margin, inv_h2)
                 let s0 = closest_segment_to_y_axis(la, lb, hh).to_f64()
-                w.try_push_tri_contact(mut sc, ci, t, 1.0 - s0, s0, 0.0, min_vd, margin, inv_h2)
+                w.try_push_tri_contact(mut sc, ci, tri_solid_key(ci, ti, 1u32), t, 1.0 - s0, s0, 0.0, min_vd, margin, inv_h2)
                 let s1 = closest_segment_to_y_axis(lb, lc, hh).to_f64()
-                w.try_push_tri_contact(mut sc, ci, t, 0.0, 1.0 - s1, s1, min_vd, margin, inv_h2)
+                w.try_push_tri_contact(mut sc, ci, tri_solid_key(ci, ti, 2u32), t, 0.0, 1.0 - s1, s1, min_vd, margin, inv_h2)
                 let s2 = closest_segment_to_y_axis(lc, la, hh).to_f64()
-                w.try_push_tri_contact(mut sc, ci, t, s2, 0.0, 1.0 - s2, min_vd, margin, inv_h2)
+                w.try_push_tri_contact(mut sc, ci, tri_solid_key(ci, ti, 3u32), t, s2, 0.0, 1.0 - s2, min_vd, margin, inv_h2)
             }
             .Box { half } => {
-                w.collect_tri_box(mut sc, ci, t, la, lb, lc, half, pad, min_vd, margin, inv_h2)
+                w.collect_tri_box(mut sc, ci, ti, t, la, lb, lc, half, pad, min_vd, margin, inv_h2)
             }
             .Plane { .. } => {}
         }
@@ -281,10 +331,12 @@ priv fn prepare_solid_contacts(
     let nc = w.colliders.len()
     sc.frames.clear()
     sc.tri_contacts.clear()
+    sc.tri_contact_keys.clear()
     sc.tri_contact_duals.clear()
     fill_scratch_vec(mut sc.vert_in_contact, np, false)
     fill_scratch_vec(mut sc.vert_prev_pen_n, np, f64vec_zero())
     if nc == 0 {
+        w.tri_solid_duals.clear()
         fill_scratch_vec(mut sc.vert_active_col, 0, false)
         fill_scratch_vec(mut sc.tc_offsets, np + 1, 0u32)
         sc.tc_items.clear()
@@ -298,7 +350,8 @@ priv fn prepare_solid_contacts(
         if !(m > 0.0) { continue }
         let r = w.radius[i]
         let (p_prev, p_cur) = (sc.prev[i], w.pos[i])
-        let k_floor = std.f64.clamp(std.f64.max(AVBD_K_MIN, 100.0 * m * inv_h2), AVBD_K_MIN, AVBD_K_MAX)
+        let k_floor_n = std.f64.clamp(std.f64.max(AVBD_K_MIN, 400.0 * m * inv_h2), AVBD_K_MIN, AVBD_K_MAX)
+        let k_floor_t = std.f64.clamp(std.f64.max(AVBD_K_MIN, 100.0 * m * inv_h2), AVBD_K_MIN, AVBD_K_MAX)
         for ci in 0..nc {
             let slot = i * nc + ci
             let (d_prev, n_prev) = solid_frame_sdf(sc.frames[ci], p_prev)
@@ -308,8 +361,8 @@ priv fn prepare_solid_contacts(
             if d_min - r < margin {
                 sc.vert_active_col[slot] = true
                 let old = w.solid_duals[slot]
-                let kn = std.f64.clamp(gamma * old.k_n, k_floor, AVBD_K_MAX)
-                let kt = std.f64.clamp(gamma * old.k_t, k_floor, AVBD_K_MAX)
+                let kn = std.f64.clamp(gamma * old.k_n, k_floor_n, AVBD_K_MAX)
+                let kt = std.f64.clamp(gamma * old.k_t, k_floor_t, AVBD_K_MAX)
                 let ln = if d_prev - r < 0.0005 { std.f64.min(alpha * old.lam_n, 0.0) } else { 0.0 }
                 let lt = if ln < 0.0 { f64vec_tangent(old.lam_t.scaled(alpha), n_prev) } else { f64vec_zero() }
                 w.solid_duals[slot] = AvbdSolidDual { k_n: kn, lam_n: ln, k_t: kt, lam_t: lt }
@@ -324,6 +377,39 @@ priv fn prepare_solid_contacts(
     for ci in 0..nc {
         if shape_local_half_extents(sc.frames[ci].shape) is .Some(ext) {
             w.collect_tri_solid_for(mut sc, ci.to_u32(), ext, tri_margin, inv_h2)
+        }
+    }
+
+    // Two-pointer merge warm-start for strictly increasing (ci, ti, sub_slot) keys.
+    let n_old = w.tri_solid_duals.len()
+    let oi: u64 = 0
+    for k in 0..sc.tri_contacts.len() {
+        let tc = sc.tri_contacts[k]
+        let (ia, ib, ic) = (tc.a.to_u64(), tc.b.to_u64(), tc.c.to_u64())
+        let pp = f64vec_add_scaled(f64vec_add_scaled(sc.prev[ia].scaled(tc.ba), sc.prev[ib], tc.bb), sc.prev[ic], tc.bc)
+        let (d_prev, n_prev) = solid_frame_sdf(sc.frames[tc.ci.to_u64()], pp)
+        if d_prev < tc.radius - 1.0e-7 {
+            for (vi, bw) in [(ia, tc.ba), (ib, tc.bb), (ic, tc.bc)] {
+                if bw > 0.05 && f64vec_len2(sc.vert_prev_pen_n[vi]) < 0.5 {
+                    sc.vert_prev_pen_n[vi] = n_prev
+                }
+            }
+        }
+        let key = sc.tri_contact_keys[k]
+        while oi < n_old && w.tri_solid_duals[oi].key < key { oi += 1 }
+        if oi < n_old && w.tri_solid_duals[oi].key == key {
+            let old = w.tri_solid_duals[oi].dual
+            let cur = sc.tri_contact_duals[k]
+            let kn = std.f64.clamp(gamma * old.k_n, cur.k_n, AVBD_K_MAX)
+            let kt = std.f64.clamp(gamma * old.k_t, cur.k_t, AVBD_K_MAX)
+            let ln = if d_prev - tc.radius < 0.0005 { std.f64.min(alpha * old.lam_n, 0.0) } else { 0.0 }
+            let lt = if ln < 0.0 { f64vec_tangent(old.lam_t.scaled(alpha), n_prev) } else { f64vec_zero() }
+            sc.tri_contact_duals[k] = AvbdSolidDual { k_n: kn, lam_n: ln, k_t: kt, lam_t: lt }
+            if ln < 0.0 {
+                sc.vert_in_contact[ia] = true
+                sc.vert_in_contact[ib] = true
+                sc.vert_in_contact[ic] = true
+            }
         }
     }
 
@@ -367,17 +453,32 @@ priv fn count_active_solid_vertex(w: AvbdWorld, sc: AvbdScratch, i: u64) -> u32 
         let inc = sc.tc_items[k]
         let tci = inc.elem.to_u64()
         let tc = sc.tri_contacts[tci]
-        let bw = if inc.slot == 0u32 { tc.ba } else if inc.slot == 1u32 { tc.bb } else { tc.bc }
+        let (ia, ib, ic) = (tc.a.to_u64(), tc.b.to_u64(), tc.c.to_u64())
+        let ci = tc.ci.to_u64()
+        let (ba, bb, bc) = eval_tri_contact_bary(sc.frames[ci], tc, w.pos[ia], w.pos[ib], w.pos[ic])
+        let bw = if inc.slot == 0u32 { ba } else if inc.slot == 1u32 { bb } else { bc }
         if !(bw > 1.0e-6) { continue }
-        let p = f64vec_add_scaled(
-            f64vec_add_scaled(w.pos[tc.a.to_u64()].scaled(tc.ba), w.pos[tc.b.to_u64()], tc.bb),
-            w.pos[tc.c.to_u64()], tc.bc,
-        )
-        let (d, _) = solid_frame_sdf(sc.frames[tc.ci.to_u64()], p)
+        let p = f64vec_add_scaled(f64vec_add_scaled(w.pos[ia].scaled(ba), w.pos[ib], bb), w.pos[ic], bc)
+        let (d, _) = solid_frame_sdf(sc.frames[ci], p)
         let dual = sc.tri_contact_duals[tci]
         if dual.k_n * (d - tc.radius) + dual.lam_n < 0.0 { cnt += 1u32 }
     }
     cnt
+}
+
+/// Evaluate live `f64` barycentric coordinates for sphere-triangle contacts so
+/// tilting a resting triangle updates the footpoint implicitly instead of lagging
+/// one substep behind (which otherwise triggers a period-2 rocking limit cycle).
+@inline
+priv fn eval_tri_contact_bary(
+    f: AvbdSolidFrame, tc: AvbdTriContact,
+    pa: space3d.Vec3, pb: space3d.Vec3, pc: space3d.Vec3,
+) -> (f64, f64, f64) {
+    if f.shape is .Sphere { .. } {
+        closest_bary_origin_f64(pa.sub(f.pos), pb.sub(f.pos), pc.sub(f.pos))
+    } else {
+        (tc.ba, tc.bb, tc.bc)
+    }
 }
 
 /// Accumulate all active solid contacts (vertex + incident triangle) on vertex `i`.
@@ -406,18 +507,39 @@ priv fn accum_solid_vertex(
         let inc = sc.tc_items[k]
         let tci = inc.elem.to_u64()
         let tc = sc.tri_contacts[tci]
-        let bw = if inc.slot == 0u32 { tc.ba } else if inc.slot == 1u32 { tc.bb } else { tc.bc }
-        if !(bw > 1.0e-6) { continue }
         let (ia, ib, ic) = (tc.a.to_u64(), tc.b.to_u64(), tc.c.to_u64())
-        let p = f64vec_add_scaled(f64vec_add_scaled(w.pos[ia].scaled(tc.ba), w.pos[ib], tc.bb), w.pos[ic], tc.bc)
+        let (pa, pb, pc) = (w.pos[ia], w.pos[ib], w.pos[ic])
         let ci = tc.ci.to_u64()
+        let (ba, bb, bc) = eval_tri_contact_bary(sc.frames[ci], tc, pa, pb, pc)
+        let bw = if inc.slot == 0u32 { ba } else if inc.slot == 1u32 { bb } else { bc }
+        if !(bw > 1.0e-6) { continue }
+        let p = f64vec_add_scaled(f64vec_add_scaled(pa.scaled(ba), pb, bb), pc, bc)
         let (d, n) = solid_frame_sdf(sc.frames[ci], p)
         let cn = d - tc.radius
         let dual = sc.tri_contact_duals[tci]
-        if !(dual.k_n * cn + dual.lam_n < 0.0) { continue }
-        let pp = f64vec_add_scaled(f64vec_add_scaled(sc.prev[ia].scaled(tc.ba), sc.prev[ib], tc.bb), sc.prev[ic], tc.bc)
+        let fn_raw = dual.k_n * cn + dual.lam_n
+        if !(fn_raw < 0.0) { continue }
+        let pp = f64vec_add_scaled(f64vec_add_scaled(sc.prev[ia].scaled(ba), sc.prev[ib], bb), sc.prev[ic], bc)
         let dx_rel = f64vec_add_scaled(p.sub(pp), solid_surface_vel(sc.frames[ci], p), -h)
-        if accum_coulomb_dual(dual, cn, n, dx_rel, bw, tc.mu_d, tc.mu_s, mut grad, mut hess) { hits += 1u32 }
+        if accum_coulomb_dual(dual, cn, n, dx_rel, bw, tc.mu_d, tc.mu_s, mut grad, mut hess) {
+            // Exact SPD footpoint-curvature Hessian for a triangle resting on a sphere:
+            // tilting vertex i along n shifts b_i by -(r_p / h_i^2) * dy_i (envelope theorem),
+            // adding F_n * (r_p / h_i^2) * (n n^T) where 1/h_i^2 = ||e_opp||^2 / (4 A^2).
+            if sc.frames[ci].shape is .Sphere { radius } {
+                let r_p = std.f64.max(d + radius.to_f64(), 1.0e-6)
+                let area4_2 = f64vec_len2(pb.sub(pa).cross(pc.sub(pa)))
+                let e_opp2 = if inc.slot == 0u32 { f64vec_len2(pc.sub(pb)) }
+                    else if inc.slot == 1u32 { f64vec_len2(pa.sub(pc)) }
+                    else { f64vec_len2(pb.sub(pa)) }
+                if area4_2 > 1.0e-20 && bw < 0.999 {
+                    let k_curv = (-fn_raw) * r_p * (e_opp2 / area4_2)
+                    if k_curv > 0.0 && std.f64.is_finite(k_curv) {
+                        sym3d_add_outer(mut hess, n, std.f64.min(k_curv, AVBD_K_MAX))
+                    }
+                }
+            }
+            hits += 1u32
+        }
     }
     hits
 }
@@ -445,9 +567,10 @@ priv fn update_solid_duals(mut w: AvbdWorld, mut sc: AvbdScratch, h: f64, beta: 
     for k in 0..sc.tri_contacts.len() {
         let tc = sc.tri_contacts[k]
         let (ia, ib, ic) = (tc.a.to_u64(), tc.b.to_u64(), tc.c.to_u64())
-        let p = f64vec_add_scaled(f64vec_add_scaled(w.pos[ia].scaled(tc.ba), w.pos[ib], tc.bb), w.pos[ic], tc.bc)
-        let pp = f64vec_add_scaled(f64vec_add_scaled(sc.prev[ia].scaled(tc.ba), sc.prev[ib], tc.bb), sc.prev[ic], tc.bc)
         let ci = tc.ci.to_u64()
+        let (ba, bb, bc) = eval_tri_contact_bary(sc.frames[ci], tc, w.pos[ia], w.pos[ib], w.pos[ic])
+        let p = f64vec_add_scaled(f64vec_add_scaled(w.pos[ia].scaled(ba), w.pos[ib], bb), w.pos[ic], bc)
+        let pp = f64vec_add_scaled(f64vec_add_scaled(sc.prev[ia].scaled(ba), sc.prev[ib], bb), sc.prev[ic], bc)
         let (d, n) = solid_frame_sdf(sc.frames[ci], p)
         let dx_rel = f64vec_add_scaled(p.sub(pp), solid_surface_vel(sc.frames[ci], p), -h)
         let next = step_coulomb_dual(sc.tri_contact_duals[k], d - tc.radius, n, dx_rel, tc.mu_d, tc.mu_s, beta)
@@ -460,4 +583,15 @@ priv fn update_solid_duals(mut w: AvbdWorld, mut sc: AvbdScratch, h: f64, beta: 
         sc.tri_contact_duals[k] = next
     }
     active
+}
+
+/// Persist active triangle-solid ALM duals in strictly sorted key order for the next substep.
+priv fn commit_tri_solid_duals(mut w: AvbdWorld, sc: AvbdScratch) {
+    w.tri_solid_duals.clear()
+    for k in 0..sc.tri_contacts.len() {
+        let d = sc.tri_contact_duals[k]
+        if d.lam_n < 0.0 {
+            w.tri_solid_duals.push(AvbdTriSolidEntry { key: sc.tri_contact_keys[k], dual: d })
+        }
+    }
 }

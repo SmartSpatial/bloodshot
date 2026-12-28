@@ -337,6 +337,14 @@ priv fn empty_solid_dual() -> AvbdSolidDual {
     AvbdSolidDual { k_n: AVBD_K_MIN, lam_n: 0.0, k_t: AVBD_K_MIN, lam_t: f64vec_zero() }
 }
 
+/// Persistent sorted ALM dual entry for one triangle-solid contact (56 bytes, `Copy`).
+/// Key layout: `(collider_idx << 36) | (tri_idx << 4) | sub_slot`.
+@derive(Copy)
+priv struct AvbdTriSolidEntry {
+    priv key: u64
+    priv dual: AvbdSolidDual
+}
+
 /// Active triangle-interior or edge-solid contact for one substep (64 bytes, `Copy`).
 @derive(Copy)
 priv struct AvbdTriContact {
@@ -410,7 +418,10 @@ priv struct AvbdScratch {
     priv vert_in_contact: Vec<bool> = []
     priv vert_prev_pen_n: Vec<space3d.Vec3> = []
     priv tri_contacts: Vec<AvbdTriContact> = []
+    priv tri_contact_keys: Vec<u64> = []
     priv tri_contact_duals: Vec<AvbdSolidDual> = []
+    priv step_start: Vec<space3d.Vec3> = []
+    priv body_touched: Vec<bool> = []
     priv tc_offsets: Vec<u32> = []
     priv tc_cursor: Vec<u32> = []
     priv tc_items: Vec<AvbdInc> = []
@@ -452,6 +463,7 @@ pub struct AvbdWorld {
     priv pins: Vec<AvbdPin>
     priv colliders: Vec<XpbdCollider>
     priv solid_duals: Vec<AvbdSolidDual>
+    priv tri_solid_duals: Vec<AvbdTriSolidEntry>
     priv topo_dirty: bool
     priv vtri_offsets: Vec<u32>
     priv vtri_items: Vec<AvbdInc>

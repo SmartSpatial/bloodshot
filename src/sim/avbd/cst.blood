@@ -126,8 +126,8 @@ priv fn accum_cst_incident(
             0.0
         }
         let ds = mem.stretch_damp * inv_h
-        let d11 = ds * k11
-        let d22 = ds * k22
+        let d11 = ds * ku_eff
+        let d22 = ds * kv_eff
         let s1_a = t.area * (k11 * e11 + k12 * e22 + d11 * (e11 - prev_s.e11)) + t.sqrt_area * dual.lam_u
         let s2_a = t.area * (k12 * e11 + k22 * e22 + d22 * (e22 - prev_s.e22)) + t.sqrt_area * dual.lam_v
         let h11_a = t.area * (k11 + d11)
@@ -273,9 +273,13 @@ priv fn dihedral_angle_f64(
 
 @inline
 priv fn hinge_slider_stiffness(b: AvbdBend) -> f64 {
-    let a = 50.0 * b.stiffness
-    let c = b.hysteresis * 200.0
-    if a > c { a } else { c }
+    let c = b.hysteresis * 50.0
+    if b.stiffness > 0.0 {
+        let cap = 4.0 * b.stiffness
+        if c < cap { c } else { cap }
+    } else {
+        c
+    }
 }
 
 /// Accumulate dihedral bending + `2HB` Jenkins-slider hysteresis + Rayleigh damping
@@ -348,9 +352,7 @@ priv fn accum_bend_incident(
         let torque = b.stiffness * dr + kd * dp
         let k_tot = b.stiffness + kd
         if b.hysteresis > 0.0 {
-            let ka = 50.0 * b.stiffness
-            let kc = b.hysteresis * 200.0
-            let kf = if ka > kc { ka } else { kc }
+            let kf = hinge_slider_stiffness(b)
             let delta = phi - st.hyst_angle
             if delta > pi { delta -= tau } else if delta < -pi { delta += tau }
             let trial = kf * delta

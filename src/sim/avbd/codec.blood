@@ -120,7 +120,8 @@ priv fn AvbdWorld.put_shape(mut b: std.bytes.Bytes, s: XpbdShape) {
 /// Encode the complete deterministic simulation state to a versioned binary payload.
 pub fn AvbdWorld.encode_state(w: AvbdWorld) -> Vec<u8> {
     let est = 128 + w.bodies.len() * 96 + w.pos.len() * 116 + w.tris.len() * 96 +
-              w.bends.len() * 72 + w.edges.len() * 17 + w.solid_duals.len() * 48
+              w.bends.len() * 72 + w.edges.len() * 17 + w.solid_duals.len() * 48 +
+              w.tri_solid_duals.len() * 56
     let b = std.bytes.Bytes.with_capacity(est)
     b.push_bytes(b"BSAVBD01")
     b.push_u32_le(AVBD_STATE_VERSION)
@@ -202,6 +203,13 @@ pub fn AvbdWorld.encode_state(w: AvbdWorld) -> Vec<u8> {
         let sd = w.solid_duals[i]
         AvbdWorld.put_f64(mut b, sd.k_n); AvbdWorld.put_f64(mut b, sd.lam_n)
         AvbdWorld.put_f64(mut b, sd.k_t); AvbdWorld.put_v3d(mut b, sd.lam_t)
+    }
+    b.push_u64_le(w.tri_solid_duals.len())
+    for i in 0..w.tri_solid_duals.len() {
+        let e = w.tri_solid_duals[i]
+        b.push_u64_le(e.key)
+        AvbdWorld.put_f64(mut b, e.dual.k_n); AvbdWorld.put_f64(mut b, e.dual.lam_n)
+        AvbdWorld.put_f64(mut b, e.dual.k_t); AvbdWorld.put_v3d(mut b, e.dual.lam_t)
     }
     std.bytes.Bytes.into_vec(move b)
 }
@@ -306,6 +314,15 @@ pub fn AvbdWorld.decode_state(data: [u8]) -> AvbdWorld fails { Error } {
     for _ in 0..n_sd {
         let k_n = r.f64(data)?; let lam_n = r.f64(data)?; let k_t = r.f64(data)?; let lam_t = r.v3d(data)?
         w.solid_duals.push(AvbdSolidDual { k_n, lam_n, k_t, lam_t })
+    }
+    let n_tsd = r.count(data)?
+    for _ in 0..n_tsd {
+        let key = r.u64(data)?
+        let ti = (key >> 4) & 0xFFFF_FFFFu64
+        let ci = key >> 36
+        if ti >= nt || ci >= nc { fail err(ErrorKind.Io, "avbd decode: tri solid dual key out of range") }
+        let k_n = r.f64(data)?; let lam_n = r.f64(data)?; let k_t = r.f64(data)?; let lam_t = r.v3d(data)?
+        w.tri_solid_duals.push(AvbdTriSolidEntry { key, dual: AvbdSolidDual { k_n, lam_n, k_t, lam_t } })
     }
     if r.off != data.len() { fail err(ErrorKind.Io, "avbd decode: trailing bytes") }
     rebuild_avbd_topology(mut w)
