@@ -102,6 +102,18 @@ blood run tools/linux_proof.blood
   shutter. Some effects and grades still use CPU passes. The custom stamp path
   translates the project's rectangular kernel subset to GLSL for `glslc`;
   it doesn't compile arbitrary Metal programs.
+* Stock wgpu-native has no ray tracing acceleration structures. An optional source build does:
+
+  ```sh
+  ./scripts/build-wgpu-native.sh                      # into ~/.local/opt/wgpu-29-rays
+  export WGPU_HOME="$HOME/.local/opt/wgpu-29-rays"    # unset it to go back
+  ```
+
+  [build-wgpu-native.sh](../scripts/build-wgpu-native.sh) runs on x86-64 and arm64 and
+  needs `git`, `curl` and libclang. It pins its sources by commit and SHA-256, and applies
+  [three patches](../scripts/patches/): they expose wgpu-core's acceleration structures in
+  C, and backport [wgpu #11270](https://github.com/gfx-rs/wgpu/pull/11270) so the CPU never
+  reads back stale pixels ([wgpu #9306](https://github.com/gfx-rs/wgpu/issues/9306)).
 * Under WSL2, set `WGPU_ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER=1` (or `true`) to
   let the headless `wgpu-native` compute tracer see non-conformant Vulkan
   adapters such as Mesa Dozen instead of only `llvmpipe`. It is off by default,
